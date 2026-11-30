@@ -518,9 +518,10 @@ private:
     orders_[order.id] =
         OrderRecord{.order = nullptr, .last_status = terminal_status};
 
+    const core::Side side = order.side; // `order` is dead after deallocate
     order_pool_.deallocate(&order);
     if (refresh_best && removed_best_level) {
-      refresh_best_level(order.side);
+      refresh_best_level(side);
     }
   }
 
