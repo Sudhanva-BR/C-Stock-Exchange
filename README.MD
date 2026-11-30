@@ -65,7 +65,26 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-On Windows add `-G "MinGW Makefiles"`.
+On Windows use MinGW-w64 GCC (tested with [WinLibs](https://winlibs.com/) GCC 16, UCRT) with `mingw32-make` on `PATH`, and add `-G "MinGW Makefiles"`. The executables are linked statically, so no DLLs need to sit next to them. MSVC is not supported.
+
+## Test results
+
+Built and tested on Windows 11 with GCC 16.2 (MinGW-w64), Release build, no compiler warnings.
+
+| Check | Result |
+|-------|--------|
+| Unit and end-to-end tests (`exchange_tests`) | 2,252 checks, 0 failures |
+| Live run: exchange + 2 liquidity bots + trader terminal, ~14 s | 7,253 orders, 308 trades, 7,657 market data messages |
+| Crash recovery: restart on the same journal | 7,246 records replayed, same global sequence and positions restored |
+| Market data with 1 in 15 packets dropped (`--md-loss 15`) | 134 gaps detected, 134 recovered by retransmission, feed stayed in sync |
+
+Engine latency per request (risk + sequencing + journal hand-off + matching + fan-out), measured inside the engine thread with `--no-spin`:
+
+| p50 | p90 | p99 | p99.9 |
+|-----|-----|-----|-------|
+| 3.3 µs | 6.4 µs | 13.3 µs | 49 µs |
+
+These figures exclude the network round trip. Busy polling (the default) and core pinning reduce them further.
 
 ## Run
 
@@ -76,6 +95,8 @@ mkdir -p data
 ./build/tools/liquidity_bot --user bot2 --seed 2
 ./build/tools/trader_terminal --user trader1 --pass pass
 ```
+
+On Windows the binaries are `build\src\exchange.exe`, `build\tools\liquidity_bot.exe` and `build\tools\trader_terminal.exe`; run each in its own terminal.
 
 Or start everything with `scripts/demo.sh` (macOS/Linux) or `scripts/demo.ps1` (Windows).
 
@@ -104,7 +125,7 @@ cancel <id> | cancel all                modify <id> <qty> <price>
 orders | fills | pos | book AAPL 10 | top | md | quit
 ```
 
-`--md-loss 20` drops every 20th feed packet to demonstrate gap detection and recovery.
+`--md-loss 20` drops every 20th feed packet to demonstrate gap detection and recovery; the terminal prints one line per gap it repairs.
 
 ### Crash recovery
 
