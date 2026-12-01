@@ -385,6 +385,9 @@ struct Options {
   std::uint16_t md_port{31003};
   std::uint16_t monitor_port{31010};
   const char *web_root{nullptr};
+  // Public deployments: the page can watch but not trade or send admin
+  // commands; every POST /api/... is refused.
+  bool read_only{false};
 };
 
 struct HttpClient {
@@ -491,10 +494,11 @@ public:
     open_monitor();
 
     std::printf("dashboard: http://%s:%u  (gateway %s:%u as %s, market data :%u, "
-                "monitor :%u, files from %s)\n",
+                "monitor :%u, files from %s%s)\n",
                 options_.http_bind, options_.http_port, options_.host,
                 options_.port, options_.user, options_.md_port,
-                options_.monitor_port, web_root_);
+                options_.monitor_port, web_root_,
+                options_.read_only ? ", read-only" : "");
     std::fflush(stdout);
     log(0, "dashboard started, connecting to the exchange");
 
@@ -509,7 +513,7 @@ public:
         last_push_ns_ = now;
         broadcast_state();
       }
-      std::this_thread::sleep_for(std::chrono::microseconds(500));
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
     client_.disconnect();
@@ -913,6 +917,7 @@ private:
                const char *body, std::size_t length) noexcept {
     const char *reason = status == 200   ? "OK"
                          : status == 400 ? "Bad Request"
+                         : status == 403 ? "Forbidden"
                          : status == 404 ? "Not Found"
                          : status == 405 ? "Method Not Allowed"
                          : status == 431 ? "Request Header Fields Too Large"
@@ -976,6 +981,10 @@ private:
       }
       if (method != "POST") {
         respond_json_error(client, 405, "use POST");
+        return;
+      }
+      if (options_.read_only) {
+        respond_json_error(client, 403, "this dashboard is read-only");
         return;
       }
       if (path == "/api/order") {
@@ -1164,6 +1173,7 @@ private:
     json_.reset();
     json_.begin_object();
     json_.field("now", wall_ms());
+    json_.field_bool("read_only", options_.read_only);
 
     json_.key("user");
     json_.begin_object();
@@ -1878,7 +1888,8 @@ void print_usage(const char *program) {
       "  --md-host ip         exchange market data / monitor host (default 127.0.0.1)\n"
       "  --md-port n          market data request port (default 31003)\n"
       "  --monitor-port n     exchange monitor port (default 31010)\n"
-      "  --web-root dir       folder containing index.html (default: auto)\n",
+      "  --web-root dir       folder containing index.html (default: auto)\n"
+      "  --read-only          watch only: no orders or admin commands from the page\n",
       program);
 }
 
@@ -1891,6 +1902,10 @@ int main(int argc, char **argv) {
     if (arg == "--help" || arg == "-h") {
       print_usage(argv[0]);
       return 0;
+    }
+    if (arg == "--read-only") {
+      options.read_only = true;
+      continue;
     }
     if (index + 1 >= argc) {
       print_usage(argv[0]);

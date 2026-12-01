@@ -8,6 +8,7 @@
 //
 // Several bots with different users and seeds trade against each other.
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -150,6 +151,11 @@ public:
     Timestamp next_action_ns = exchange::core::steady_timestamp_now();
     Timestamp next_report_ns = next_action_ns + 10'000'000'000ULL;
     Timestamp next_connect_ns = 0;
+    // Wake about four times per action (between 0.1 and 5 ms); slower
+    // bots therefore cost proportionally less CPU.
+    const auto idle_sleep = std::chrono::microseconds(
+        std::clamp<std::int64_t>(static_cast<std::int64_t>(tick_interval_ns / 4'000U),
+                                 100, 5'000));
 
     while (!g_stop.load(std::memory_order_acquire)) {
       const Timestamp now = exchange::core::steady_timestamp_now();
@@ -173,7 +179,7 @@ public:
         report();
       }
 
-      std::this_thread::sleep_for(std::chrono::microseconds(100));
+      std::this_thread::sleep_for(idle_sleep);
     }
 
     if (client_.logged_in()) {

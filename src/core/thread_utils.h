@@ -97,7 +97,8 @@ inline void set_current_thread_name(const char *name) noexcept {
 // `reset()` whenever they do useful work so they stay in the spin phase.
 class Backoff {
 public:
-  explicit Backoff(bool busy_spin = false) noexcept : busy_spin_(busy_spin) {}
+  explicit Backoff(bool busy_spin = false, bool low_power = false) noexcept
+      : busy_spin_(busy_spin), low_power_(low_power && !busy_spin) {}
 
   void reset() noexcept { count_ = 0; }
 
@@ -106,12 +107,23 @@ public:
       cpu_relax();
       return;
     }
+    if (low_power_) {
+      // Shared or tiny CPUs (cloud demos): never spin, nap straight away.
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      return;
+    }
     if (count_ < SPIN_LIMIT) {
       cpu_relax();
     } else if (count_ < YIELD_LIMIT) {
       std::this_thread::yield();
-    } else {
+    } else if (count_ < SHORT_SLEEP_LIMIT) {
+      // Recently busy: short naps keep wake-up latency low.
       std::this_thread::sleep_for(std::chrono::microseconds(50));
+    } else {
+      // Idle for a while (roughly 0.1-0.2 s): nap longer so an idle
+      // process costs almost no CPU. Adds at most ~1 ms to the first
+      // request after a quiet period; busy-spin mode never gets here.
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
       return;
     }
     ++count_;
@@ -120,8 +132,10 @@ public:
 private:
   static constexpr std::uint32_t SPIN_LIMIT = 2'000;
   static constexpr std::uint32_t YIELD_LIMIT = 2'200;
+  static constexpr std::uint32_t SHORT_SLEEP_LIMIT = 4'200;
 
   bool busy_spin_{false};
+  bool low_power_{false};
   std::uint32_t count_{0};
 };
 

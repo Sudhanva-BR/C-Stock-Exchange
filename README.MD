@@ -125,6 +125,28 @@ The dashboard is a separate program and an ordinary client of the exchange. It r
 
 The monitor channel is a UDP side channel on port 31010 (`--monitor-port`, `--no-monitor`). The market data thread serves it, so it adds nothing to the order path beyond a counter snapshot every 200 ms. It accepts admin commands, so keep it on a loopback or private address. Run `web_dashboard --help` for its ports and login.
 
+### Docker and deployment
+
+One container runs the exchange, three liquidity bots and the web dashboard. Only the dashboard port is published; the gateway, feed and monitor stay on localhost inside the container. The image build compiles on Linux and runs the full test suite, so a failing build never ships.
+
+```sh
+docker build -t c-stock-exchange .
+docker run --rm -p 8080:8080 c-stock-exchange                  # http://localhost:8080, view only
+docker run --rm -p 8080:8080 -e READ_ONLY=0 c-stock-exchange   # allow trading and admin from the page
+```
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `PORT` | 8080 | Dashboard port; hosting platforms set it |
+| `READ_ONLY` | 1 | 1 = the page can watch but not trade or send admin commands |
+| `BOTS` / `BOT_RATE` | 3 / 60 | Number of liquidity bots and actions per second each |
+| `JOURNAL` | 1 | Keep `data/journal.bin` and replay it on restart |
+| `EXCHANGE_ARGS` | | Extra `exchange` options |
+
+The image is built with `-DEXCHANGE_COMPACT=ON` (smaller pre-allocated tables) and runs the exchange with `--low-power` (idle threads sleep instead of spinning). It uses about 230 MB of memory and a quarter of a CPU core. Neither setting affects a normal local build.
+
+To deploy on [Render](https://render.com), push this repository to GitHub, then choose **New > Blueprint** and select it; `render.yaml` describes the service. Any host that runs a Dockerfile (Railway, Fly.io, a VM with Docker) works the same way. Keep `READ_ONLY=1` on a public URL: the dashboard has no login.
+
 ### Exchange admin console
 
 | Command | Effect |

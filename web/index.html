@@ -169,6 +169,9 @@ canvas.spark { width: 100%; height: 60px; display: block; margin-top: 10px; }
 .kv dt { color: var(--muted); } .kv dd { margin: 0; text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .subtitle { color: var(--muted); font-size: 12px; margin: 0 0 6px; }
 .disconnected { padding: 40px 16px; text-align: center; color: var(--muted); }
+body.readonly .rw { display: none !important; }
+body.readonly #activity-panel { grid-column: span 12; }
+.pill.viewonly { color: var(--info); border-color: var(--info); }
 </style>
 </head>
 <body>
@@ -181,6 +184,7 @@ canvas.spark { width: 100%; height: 60px; display: block; margin-top: 10px; }
     <span class="pill" id="pill-feed"><span class="dot"></span>market data</span>
     <span class="pill" id="pill-monitor"><span class="dot"></span>monitor</span>
     <span class="pill" id="pill-state">exchange</span>
+    <span class="pill viewonly" id="pill-viewonly" hidden>view only</span>
   </div>
   <div class="headstats">
     <span>global seq <b class="num" id="hs-seq">–</b></span>
@@ -275,7 +279,7 @@ canvas.spark { width: 100%; height: 60px; display: block; margin-top: 10px; }
   </section>
 
   <!-- Order ticket -->
-  <section class="panel span-3" aria-label="Order ticket">
+  <section class="panel span-3 rw" aria-label="Order ticket">
     <h2>Order ticket <span class="hint" id="ticket-user"></span></h2>
     <div class="body">
       <form class="ticket" id="ticket" autocomplete="off">
@@ -306,7 +310,7 @@ canvas.spark { width: 100%; height: 60px; display: block; margin-top: 10px; }
   </section>
 
   <!-- My orders / positions -->
-  <section class="panel span-5" aria-label="My orders and positions">
+  <section class="panel span-5 rw" aria-label="My orders and positions">
     <h2>My orders and P&amp;L <span class="hint" id="pnl-total"></span></h2>
     <div class="body scroll" style="max-height: 320px;">
       <p class="subtitle">Open orders <button class="btn small" id="cancel-mine" type="button">Cancel all</button></p>
@@ -323,7 +327,7 @@ canvas.spark { width: 100%; height: 60px; display: block; margin-top: 10px; }
   </section>
 
   <!-- Activity log -->
-  <section class="panel span-4" aria-label="Activity">
+  <section class="panel span-4" aria-label="Activity" id="activity-panel">
     <h2>Activity <span class="hint">replies from the exchange</span></h2>
     <div class="body scroll" style="max-height: 320px;"><div class="log" id="log"></div></div>
   </section>
@@ -358,27 +362,27 @@ canvas.spark { width: 100%; height: 60px; display: block; margin-top: 10px; }
   <section class="panel span-3" aria-label="Admin">
     <h2>Admin and feed</h2>
     <div class="body admin">
-      <div class="row"><span>Exchange</span>
+      <div class="row rw"><span>Exchange</span>
         <button class="btn danger" id="a-halt" type="button">Halt</button>
         <button class="btn go" id="a-resume" type="button">Resume</button>
       </div>
-      <div class="row"><span>Participant</span>
+      <div class="row rw"><span>Participant</span>
         <input id="a-participant" type="number" min="0" value="101" aria-label="Participant id">
         <button class="btn danger" id="a-kill" type="button">Kill</button>
         <button class="btn go" id="a-revive" type="button">Revive</button>
       </div>
-      <div class="row"><span id="a-symbol-label">Symbol</span>
+      <div class="row rw"><span id="a-symbol-label">Symbol</span>
         <button class="btn danger" id="a-halt-sym" type="button">Halt</button>
         <button class="btn go" id="a-resume-sym" type="button">Resume</button>
       </div>
-      <div class="row"><span>Collar (bps)</span>
+      <div class="row rw"><span>Collar (bps)</span>
         <input id="a-collar" type="number" min="0" value="1000" aria-label="Collar in basis points">
         <button class="btn" id="a-collar-set" type="button">Set</button>
       </div>
-      <div class="row"><span>Mass cancel</span>
+      <div class="row rw"><span>Mass cancel</span>
         <button class="btn danger" id="a-cancel-all" type="button">All orders</button>
       </div>
-      <div class="row" style="margin-top: 4px;"><span>Feed loss</span>
+      <div class="row rw" style="margin-top: 4px;"><span>Feed loss</span>
         <button class="btn on" data-loss="0" type="button">Off</button>
         <button class="btn" data-loss="50" type="button">1/50</button>
         <button class="btn" data-loss="10" type="button">1/10</button>
@@ -563,6 +567,8 @@ canvas.spark { width: 100%; height: 60px; display: block; margin-top: 10px; }
   function render() {
     const s = state.last;
     if (!s) return;
+    document.body.classList.toggle("readonly", !!s.read_only);
+    $("pill-viewonly").hidden = !s.read_only;
     renderHeader(s);
     renderPipeline(s);
     renderMarkets(s);

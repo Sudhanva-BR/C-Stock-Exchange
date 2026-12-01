@@ -1,0 +1,16 @@
+# Render blueprint: New > Blueprint, pick this repository, Apply.
+# The free plan has 0.1 CPU, so the bots are kept light; on the Starter plan
+# (0.5 CPU) raise BOT_RATE to 60 for a busier market.
+services:
+  - type: web
+    name: c-stock-exchange
+    runtime: docker
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: READ_ONLY
+        value: "1"
+      - key: BOTS
+        value: "2"
+      - key: BOT_RATE
+        value: "20"

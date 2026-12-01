@@ -388,7 +388,7 @@ private:
       (void)core::pin_current_thread(config_.engine_core);
     }
 
-    core::Backoff backoff(config_.busy_poll);
+    core::Backoff backoff(config_.busy_poll, config_.low_power);
     matching::InboundOrder order{};
     gateway::InboundOrderQueue &inbound = gateway_->inbound_queue();
     publish_engine_snapshot();
@@ -690,7 +690,7 @@ private:
     if (!config_.journal_enabled) {
       return;
     }
-    core::Backoff backoff(false);
+    core::Backoff backoff(false, config_.low_power);
     journal_.run(*journal_queue_, running_, config_.journal_sync_interval_ns,
                  [&backoff] { backoff(); });
   }
@@ -703,7 +703,7 @@ private:
       (void)core::pin_current_thread(config_.market_data_core);
     }
 
-    core::Backoff backoff(false);
+    core::Backoff backoff(false, config_.low_power);
     matching::Event event{};
     StatusChange status{};
     core::Timestamp last_poll_ns = 0;

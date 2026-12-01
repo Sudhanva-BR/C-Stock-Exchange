@@ -37,6 +37,11 @@ target_compile_options(
 
 target_link_libraries(exchange_project INTERFACE Threads::Threads)
 
+option(EXCHANGE_COMPACT "Smaller pre-allocated tables for small cloud instances" OFF)
+if(EXCHANGE_COMPACT)
+    target_compile_definitions(exchange_project INTERFACE EXCHANGE_COMPACT)
+endif()
+
 if(WIN32)
     # Winsock for the gateway / market data sockets; Windows 10 APIs for
     # SetThreadDescription.

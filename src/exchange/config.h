@@ -19,16 +19,25 @@ namespace exchange {
 inline constexpr std::size_t MAX_SYMBOLS = 64;
 inline constexpr std::size_t MAX_PARTICIPANTS = 4'096;
 
+// Every table below is allocated and touched at start-up so the order path
+// never page-faults. EXCHANGE_COMPACT (CMake option, used by the Docker
+// image) shrinks them for small cloud instances.
+#if defined(EXCHANGE_COMPACT)
+inline constexpr std::size_t BOOK_ORDER_CAPACITY = 16'384;
+inline constexpr std::size_t RISK_ORDER_TRACK_CAPACITY = 1U << 17;
+inline constexpr std::size_t MD_ORDER_TRACK_CAPACITY = 1U << 17;
+inline constexpr std::size_t MD_RETRANSMIT_CAPACITY = 1U << 16;
+#else
 inline constexpr std::size_t BOOK_ORDER_CAPACITY = 65'536;
+inline constexpr std::size_t RISK_ORDER_TRACK_CAPACITY = 1U << 20;
+inline constexpr std::size_t MD_ORDER_TRACK_CAPACITY = 1U << 20;
+inline constexpr std::size_t MD_RETRANSMIT_CAPACITY = 1U << 18;
+#endif
 inline constexpr std::size_t BOOK_LEVEL_CAPACITY = 4'096;
 // A single sweep can touch every resting order; two events per fill plus the
 // aggressor's own events must fit in one book's event buffer.
 inline constexpr std::size_t BOOK_EVENT_CAPACITY = 2U * BOOK_ORDER_CAPACITY + 64U;
 inline constexpr std::size_t BOOK_STOP_CAPACITY = 4'096;
-
-inline constexpr std::size_t RISK_ORDER_TRACK_CAPACITY = 1U << 20;
-inline constexpr std::size_t MD_ORDER_TRACK_CAPACITY = 1U << 20;
-inline constexpr std::size_t MD_RETRANSMIT_CAPACITY = 1U << 18;
 inline constexpr std::size_t MD_QUEUE_CAPACITY = 65'536;
 
 inline constexpr std::size_t MAX_PATH_LENGTH = 260;
@@ -50,6 +59,8 @@ struct ExchangeConfig {
 
   // ---- threads
   bool busy_poll{true};
+  // Idle threads sleep immediately instead of spinning (cloud / shared CPUs).
+  bool low_power{false};
   int engine_core{-1};
   int gateway_core{-1};
   int market_data_core{-1};

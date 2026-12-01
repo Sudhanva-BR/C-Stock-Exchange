@@ -76,6 +76,8 @@ void print_usage(const char *program) {
       "  --md-core <n>           pin the market data thread to a core\n"
       "  --no-spin               let idle threads back off instead of "
       "spinning\n"
+      "  --low-power             idle threads sleep 1 ms at once (shared/cloud CPUs; "
+      "adds up to ~1 ms)\n"
       "\n"
       "authentication\n"
       "  --participants <file>   'username password id' per line\n"
@@ -256,6 +258,12 @@ bool parse_args(int argc, char **argv, exchange::ExchangeConfig &config) {
       config.market_data_core = std::atoi(value);
     } else if (arg == "--no-spin") {
       config.busy_poll = false;
+      if (config.gateway_poll_timeout_ns == 0) {
+        config.gateway_poll_timeout_ns = 1'000'000ULL;
+      }
+    } else if (arg == "--low-power") {
+      config.busy_poll = false;
+      config.low_power = true;
       if (config.gateway_poll_timeout_ns == 0) {
         config.gateway_poll_timeout_ns = 1'000'000ULL;
       }
