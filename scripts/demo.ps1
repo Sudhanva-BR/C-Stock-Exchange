@@ -27,6 +27,11 @@ foreach ($index in 1..3) {
 }
 Start-Sleep -Seconds 1
 
-Write-Host "exchange and bots running. Opening the trader terminal (trader1/pass)."
+Start-Process -FilePath "$BuildDir\tools\web_dashboard.exe" -WorkingDirectory $root
+Start-Sleep -Seconds 1
+Start-Process "http://127.0.0.1:8080"
+
+Write-Host "exchange, bots and dashboard (http://127.0.0.1:8080) running."
+Write-Host "Opening the trader terminal (trader1/pass)."
 Write-Host "Try: top | book AAPL | buy AAPL 100 189.40 | pos | fills | quit"
 & "$BuildDir\tools\trader_terminal.exe" --user trader1 --pass pass

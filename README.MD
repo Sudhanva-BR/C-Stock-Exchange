@@ -20,11 +20,14 @@ flowchart LR
 
     terminal["<b>terminal</b><br/><i>fills · P&L</i>"]
     bot["<b>bot</b><br/><i>liquidity</i>"]
+    dashboard["<b>web dashboard</b><br/><i>browser view</i>"]
 
     traders --> gateway --> risk --> sequencer --> engine --> md
     sequencer --> journal
     md --> terminal
     md --> bot
+    md --> dashboard
+    EX -. "monitor: stats · tape · admin" .-> dashboard
     bot -. "the bot keeps the market moving" .-> gateway
     engine -. "execution reports" .-> gateway
 ```
@@ -39,6 +42,7 @@ flowchart LR
 | Market data | `src/marketdata/` | L2 incrementals, trades, status, snapshots, retransmission for gap recovery |
 | Terminal | `tools/trader_terminal.cpp` | Interactive trading, open orders, fills, positions and P&L |
 | Bot | `tools/liquidity_bot.cpp` | Market maker quoting both sides and crossing the spread to print trades |
+| Web dashboard | `tools/web_dashboard.cpp`, `web/index.html` | Browser view of the whole pipeline: live books, trades, sequencer tape, latency, risk rejects, order entry and admin controls |
 
 ### Threads
 
@@ -73,7 +77,7 @@ Built and tested on Windows 11 with GCC 16.2 (MinGW-w64), Release build, no comp
 
 | Check | Result |
 |-------|--------|
-| Unit and end-to-end tests (`exchange_tests`) | 2,252 checks, 0 failures |
+| Unit and end-to-end tests (`exchange_tests`) | 2,262 checks, 0 failures |
 | Live run: exchange + 2 liquidity bots + trader terminal, ~14 s | 7,253 orders, 308 trades, 7,657 market data messages |
 | Crash recovery: restart on the same journal | 7,246 records replayed, same global sequence and positions restored |
 | Market data with 1 in 15 packets dropped (`--md-loss 15`) | 134 gaps detected, 134 recovered by retransmission, feed stayed in sync |
@@ -96,11 +100,30 @@ mkdir -p data
 ./build/tools/trader_terminal --user trader1 --pass pass
 ```
 
-On Windows the binaries are `build\src\exchange.exe`, `build\tools\liquidity_bot.exe` and `build\tools\trader_terminal.exe`; run each in its own terminal.
+On Windows the binaries are `build\src\exchange.exe`, `build\tools\liquidity_bot.exe`, `build\tools\trader_terminal.exe` and `build\tools\web_dashboard.exe`; run each in its own terminal.
 
 Or start everything with `scripts/demo.sh` (macOS/Linux) or `scripts/demo.ps1` (Windows).
 
 Default symbols: AAPL, MSFT, GOOG, AMZN, TSLA, NVDA, META, NFLX (override with `--symbols AAPL:189.50,MSFT:415`). Default users: `trader1`–`trader10`, `bot1`–`bot8`, password `pass`. Run `exchange --help` for all options.
+
+### Web dashboard
+
+```sh
+./build/tools/web_dashboard          # run from the project folder, then open http://127.0.0.1:8080
+```
+
+The dashboard is a separate program and an ordinary client of the exchange. It reads the public market data feed, subscribes to the exchange's monitor channel, and logs into the gateway as `trader9` so you can trade from the page. It serves `web/index.html` and pushes a live JSON snapshot to the browser about seven times a second with Server-Sent Events.
+
+| Panel | What it shows |
+|-------|---------------|
+| Order pipeline | Requests, risk passes, sequence numbers, trades, journal records and feed messages per second, with counters for each stage |
+| Markets, order book, trades | Every symbol's top of book, a depth ladder and price chart for the selected symbol, and the trade tape |
+| Order ticket, my orders and P&L | Every order type; open orders with cancel buttons; positions with realized and unrealized P&L |
+| Sequencer tape | Engine events in global sequence order, with the inbound request numbers between them |
+| Engine latency, risk rejects | p50 to max per request, a p50/p99 trend, and rejects broken down by reason |
+| Admin and feed | Halt and resume, the participant kill switch, symbol halts, the price collar, mass cancel, and a switch that drops feed packets to show gap recovery |
+
+The monitor channel is a UDP side channel on port 31010 (`--monitor-port`, `--no-monitor`). The market data thread serves it, so it adds nothing to the order path beyond a counter snapshot every 200 ms. It accepts admin commands, so keep it on a loopback or private address. Run `web_dashboard --help` for its ports and login.
 
 ### Exchange admin console
 
@@ -135,5 +158,7 @@ Stop or kill the exchange and start it again: `data/journal.bin` is replayed bef
 
 - **Order entry (TCP)**, `src/gateway/protocol.h`: 15-byte header (`length, msg_type, sequence, client_request_id`) followed by packed little-endian messages. Rejects carry a domain (gateway, risk, matching) and a reason code.
 - **Market data (UDP)**, `src/marketdata/md_protocol.h`: 24-byte packet header (`magic, channel, count, length, first_sequence, timestamp`). Incrementals: `LEVEL_UPDATE`, `TRADE`, `INSTRUMENT_STATUS`. Snapshots: `BEGIN` / `SYMBOL` / `END`. Requests: `SUBSCRIBE`, `SNAPSHOT_REQUEST`, `RETRANSMIT_REQUEST`.
+
+- **Monitor (UDP)**, `src/monitor/monitor_protocol.h`: a dashboard sends `SUBSCRIBE` every few seconds and receives `STATS` (pipeline counters, latency percentiles, rejects by reason, halted symbols, killed participants) and `TAPE` (the newest engine events with their sequence numbers) every 200 ms. `ADMIN` carries the console's control commands.
 
 Reference clients: `src/client/exchange_client.h` and `src/marketdata/md_client.h`.

@@ -495,6 +495,7 @@ ExchangeConfig make_config(const char *journal_path) {
   ExchangeConfig config;
   config.gateway_port = 0;
   config.md_request_port = 0;
+  config.monitor_port = 0;
   config.busy_poll = false;
   config.gateway_poll_timeout_ns = 1'000'000ULL;
   config.md_snapshot_interval_ns = 200'000'000ULL;
@@ -609,6 +610,67 @@ void test_end_to_end() {
         static_cast<std::uint16_t>(risk::RiskRejectReason::PARTICIPANT_KILLED));
   CHECK(exchange_process->submit_admin(AdminCommand{
       .action = AdminAction::REVIVE_PARTICIPANT, .participant_id = 1}));
+
+  // Monitor channel: statistics arrive, and an admin halt round-trips.
+  {
+    namespace mp = monitor::protocol;
+    const int monitor_fd = net::open_udp_socket();
+    sockaddr_in local{};
+    sockaddr_in remote{};
+    CHECK(monitor_fd >= 0 && net::make_address("127.0.0.1", 0, local) &&
+          net::set_non_blocking(monitor_fd) && net::bind_socket(monitor_fd, local) &&
+          net::make_address("127.0.0.1", exchange_process->monitor_port(), remote));
+    const mp::SubscribeMsg subscribe{
+        .header = mp::make_header<mp::SubscribeMsg>(mp::MSG_SUBSCRIBE)};
+    CHECK(net::send_to(monitor_fd, &subscribe, sizeof(subscribe), remote) ==
+          static_cast<net::ByteCount>(sizeof(subscribe)));
+
+    mp::StatsMsg stats{};
+    bool saw_tape = false;
+    const auto receive_stats = [&](auto &&predicate) {
+      return harness.wait_for([&] {
+        std::array<std::uint8_t, 2'048> buffer{};
+        sockaddr_in from{};
+        for (;;) {
+          const net::ByteCount received =
+              net::recv_from(monitor_fd, buffer.data(), buffer.size(), from);
+          if (received < static_cast<net::ByteCount>(sizeof(mp::Header))) {
+            return false;
+          }
+          const auto header = mp::decode<mp::Header>(
+              buffer.data(), static_cast<std::size_t>(received));
+          if (header.msg_type == mp::MSG_TAPE) {
+            saw_tape = true;
+          }
+          if (header.msg_type == mp::MSG_STATS) {
+            stats = mp::decode<mp::StatsMsg>(buffer.data(),
+                                             static_cast<std::size_t>(received));
+            if (predicate()) {
+              return true;
+            }
+          }
+        }
+      });
+    };
+    CHECK(receive_stats([&] { return stats.trades >= 1 && stats.inbound_requests >= 5; }));
+    CHECK(stats.instrument_count == 2);
+    CHECK(stats.latency_count >= 1);
+    CHECK(stats.reject_by_reason[static_cast<std::size_t>(
+              risk::RiskRejectReason::PRICE_OUTSIDE_COLLAR)] >= 1);
+
+    mp::AdminMsg halt{};
+    halt.header = mp::make_header<mp::AdminMsg>(mp::MSG_ADMIN);
+    halt.action = mp::ADMIN_HALT;
+    CHECK(net::send_to(monitor_fd, &halt, sizeof(halt), remote) ==
+          static_cast<net::ByteCount>(sizeof(halt)));
+    CHECK(receive_stats([&] { return stats.exchange_halted == 1; }));
+    halt.action = mp::ADMIN_RESUME;
+    (void)net::send_to(monitor_fd, &halt, sizeof(halt), remote);
+    CHECK(receive_stats([&] { return stats.exchange_halted == 0; }));
+    // The tape follows the first stats packet sent to a new subscriber.
+    CHECK(saw_tape);
+    net::close_socket(monitor_fd);
+  }
 
   // Leave a resting offer in MSFT, then "crash".
   client_b.send_new_order(2'002, MSFT, Side::SELL, px(416.0), 50,

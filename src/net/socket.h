@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -123,7 +124,47 @@ using AddressLength = socklen_t;
 }
 
 [[nodiscard]] inline int open_udp_socket() noexcept {
-  return to_fd(::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
+  const int fd = to_fd(::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP));
+#if defined(_WIN32)
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
+  if (fd >= 0) {
+    // Without this, an ICMP "port unreachable" (from sending to a subscriber
+    // that went away) makes the next recvfrom fail with WSAECONNRESET.
+    BOOL report = FALSE;
+    DWORD returned = 0;
+    (void)::WSAIoctl(to_native(fd), SIO_UDP_CONNRESET, &report, sizeof(report),
+                     nullptr, 0, &returned, nullptr, nullptr);
+  }
+#endif
+  return fd;
+}
+
+// Non-blocking readiness check used to finish a non-blocking connect:
+// 1 = writable, 0 = not yet, -1 = error.
+[[nodiscard]] inline int poll_writable(int fd) noexcept {
+#if defined(_WIN32)
+  WSAPOLLFD entry{};
+  entry.fd = static_cast<SOCKET>(fd);
+  entry.events = POLLWRNORM;
+  const int ready = ::WSAPoll(&entry, 1, 0);
+#else
+  pollfd entry{};
+  entry.fd = fd;
+  entry.events = POLLOUT;
+  const int ready = ::poll(&entry, 1, 0);
+#endif
+  if (ready < 0) {
+    return -1;
+  }
+  if (ready == 0) {
+    return 0;
+  }
+  if ((entry.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+    return -1;
+  }
+  return 1;
 }
 
 inline void close_socket(int fd) noexcept {

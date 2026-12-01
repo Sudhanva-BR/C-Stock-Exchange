@@ -69,6 +69,10 @@ struct ExchangeConfig {
   core::Timestamp md_snapshot_interval_ns{1'000'000'000ULL};
   std::size_t md_snapshot_depth{10};
 
+  // ---- monitor (dashboard side channel, served on md_bind_address)
+  bool monitor_enabled{true};
+  std::uint16_t monitor_port{31010};
+
   // ---- risk
   risk::RiskLimits limits{};
 

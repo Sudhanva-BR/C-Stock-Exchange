@@ -65,6 +65,11 @@ void print_usage(const char *program) {
       "  --md-multicast <group>  also publish to this multicast group\n"
       "  --snapshot-ms <n>       snapshot interval (default 1000)\n"
       "\n"
+      "dashboard monitor\n"
+      "  --monitor-port <n>      UDP stats/admin channel for web_dashboard "
+      "(default 31010, on --md-bind)\n"
+      "  --no-monitor            disable the monitor channel\n"
+      "\n"
       "threads\n"
       "  --engine-core <n>       pin the engine thread to a core\n"
       "  --gateway-core <n>      pin the gateway thread to a core\n"
@@ -235,6 +240,11 @@ bool parse_args(int argc, char **argv, exchange::ExchangeConfig &config) {
       if ((value = next_value(index)) == nullptr) return false;
       config.md_snapshot_interval_ns =
           static_cast<exchange::core::Timestamp>(std::atoll(value)) * 1'000'000ULL;
+    } else if (arg == "--monitor-port") {
+      if ((value = next_value(index)) == nullptr) return false;
+      config.monitor_port = static_cast<std::uint16_t>(std::atoi(value));
+    } else if (arg == "--no-monitor") {
+      config.monitor_enabled = false;
     } else if (arg == "--engine-core") {
       if ((value = next_value(index)) == nullptr) return false;
       config.engine_core = std::atoi(value);

@@ -106,6 +106,25 @@ set_target_properties(
 )
 
 
+add_executable(
+    web_dashboard
+    tools/web_dashboard.cpp
+)
+
+target_link_libraries(
+    web_dashboard
+    PRIVATE
+        exchange_project
+)
+
+set_target_properties(
+    web_dashboard
+    PROPERTIES
+        OUTPUT_NAME "web_dashboard"
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools"
+)
+
+
 enable_testing()
 
 add_executable(

@@ -45,6 +45,7 @@
 #include "journal/journal.h"
 #include "marketdata/md_publisher.h"
 #include "matching/matching_engine.h"
+#include "monitor/monitor_protocol.h"
 #include "risk/risk_gateway.h"
 #include "sequencer/sequencer.h"
 
@@ -180,6 +181,8 @@ public:
                    config_.md_bind_address, config_.md_request_port);
       return false;
     }
+    open_monitor();
+    start_ns_ = core::steady_timestamp_now();
 
     // Gateway.
     if (!gateway_->start(config_.gateway_port, config_.bind_address)) {
@@ -223,6 +226,10 @@ public:
     }
     publisher_->close();
     journal_.close();
+    if (monitor_fd_ >= 0) {
+      net::close_socket(monitor_fd_);
+      monitor_fd_ = -1;
+    }
   }
 
   [[nodiscard]] bool running() const noexcept {
@@ -282,6 +289,10 @@ public:
 
   [[nodiscard]] std::uint16_t market_data_port() const noexcept {
     return publisher_->request_port();
+  }
+
+  [[nodiscard]] std::uint16_t monitor_port() const noexcept {
+    return monitor_fd_ >= 0 ? net::bound_port(monitor_fd_) : 0;
   }
 
 private:
@@ -380,13 +391,18 @@ private:
     core::Backoff backoff(config_.busy_poll);
     matching::InboundOrder order{};
     gateway::InboundOrderQueue &inbound = gateway_->inbound_queue();
+    publish_engine_snapshot();
 
     while (running_.load(std::memory_order_relaxed)) {
-      if (!admin_queue_.empty()) {
+      if (!admin_queue_.empty() || !monitor_admin_queue_.empty()) {
         AdminCommand command{};
         while (admin_queue_.pop(command)) {
           handle_admin(command);
         }
+        while (monitor_admin_queue_.pop(command)) {
+          handle_admin(command);
+        }
+        publish_engine_snapshot();
       }
 
       if (!inbound.pop(order)) {
@@ -398,7 +414,41 @@ private:
       const core::Timestamp started = core::steady_timestamp_now();
       process_inbound(order, started);
       engine_latency_.record(core::steady_timestamp_now() - started);
+
+      // Reuses the timestamp already taken for the latency measurement, so
+      // the dashboard snapshot adds no clock read to the order path.
+      if (started - last_engine_snapshot_ns_ >= ENGINE_SNAPSHOT_INTERVAL_NS) {
+        last_engine_snapshot_ns_ = started;
+        publish_engine_snapshot();
+      }
     }
+  }
+
+  // Copies engine-owned statistics into atomics that the market data thread
+  // reads for the monitor channel. Runs at most every 200 ms.
+  void publish_engine_snapshot() noexcept {
+    constexpr auto relaxed = std::memory_order_relaxed;
+    latency_count_.store(engine_latency_.count(), relaxed);
+    latency_p50_.store(engine_latency_.percentile(50.0), relaxed);
+    latency_p90_.store(engine_latency_.percentile(90.0), relaxed);
+    latency_p99_.store(engine_latency_.percentile(99.0), relaxed);
+    latency_p999_.store(engine_latency_.percentile(99.9), relaxed);
+    latency_max_.store(engine_latency_.max(), relaxed);
+    latency_mean_.store(engine_latency_.mean(), relaxed);
+    collar_bps_.store(risk_->limits().collar_bps, relaxed);
+    for (std::size_t reason = 0; reason < risk::RISK_REJECT_REASON_COUNT;
+         ++reason) {
+      reject_by_reason_[reason].store(
+          risk_->reject_count(static_cast<risk::RiskRejectReason>(reason)),
+          relaxed);
+    }
+    std::uint64_t mask = 0;
+    for (std::size_t index = 0; index < risk_->instrument_count(); ++index) {
+      if (risk_->instrument(index).halted) {
+        mask |= 1ULL << index;
+      }
+    }
+    halted_symbols_mask_.store(mask, relaxed);
   }
 
   void process_inbound(const matching::InboundOrder &order,
@@ -663,6 +713,7 @@ private:
       for (std::size_t drained = 0; drained < 4'096 && md_queue_->pop(event);
            ++drained) {
         publisher_->apply_event(event);
+        record_tape(event);
         busy = true;
       }
       while (status_queue_.pop(status)) {
@@ -680,6 +731,7 @@ private:
       if (busy || now - last_poll_ns >= 100'000ULL) {
         last_poll_ns = now;
         publisher_->poll(now);
+        service_monitor(now);
       }
 
       const std::uint64_t book_request =
@@ -697,6 +749,327 @@ private:
       publisher_->apply_event(event);
     }
     publisher_->flush();
+  }
+
+  // ------------------------------------------------------------ monitor
+
+  static constexpr core::Timestamp ENGINE_SNAPSHOT_INTERVAL_NS = 200'000'000ULL;
+  static constexpr core::Timestamp MONITOR_INTERVAL_NS = 200'000'000ULL;
+  static constexpr core::Timestamp MONITOR_SUBSCRIBER_TIMEOUT_NS =
+      10'000'000'000ULL;
+  static constexpr std::size_t TAPE_RING = 256;
+  static constexpr std::size_t MAX_MONITOR_SUBSCRIBERS = 16;
+
+  struct MonitorSubscriber {
+    sockaddr_in address{};
+    core::Timestamp last_seen_ns{0};
+    bool active{false};
+  };
+
+  void open_monitor() noexcept {
+    if (!config_.monitor_enabled) {
+      return;
+    }
+    const int fd = net::open_udp_socket();
+    sockaddr_in address{};
+    if (fd < 0 ||
+        !net::make_address(config_.md_bind_address, config_.monitor_port,
+                           address) ||
+        !net::set_non_blocking(fd) || !net::bind_socket(fd, address)) {
+      net::close_socket(fd);
+      std::fprintf(log_,
+                   "[exchange] warning: monitor port %s:%u unavailable, "
+                   "dashboard statistics disabled\n",
+                   config_.md_bind_address, config_.monitor_port);
+      return;
+    }
+    monitor_fd_ = fd;
+  }
+
+  // Market data thread: remembers recent engine events for the dashboard.
+  void record_tape(const matching::Event &event) noexcept {
+    namespace mp = monitor::protocol;
+    mp::TapeEntry &entry = tape_[tape_count_ % TAPE_RING];
+    entry = mp::TapeEntry{};
+    entry.event_type = static_cast<std::uint8_t>(event.type);
+    const auto side_code = [](core::Side side) {
+      return side == core::Side::BUY ? mp::TAPE_SIDE_BUY : mp::TAPE_SIDE_SELL;
+    };
+    switch (event.type) {
+    case matching::EventType::ORDER_ACCEPTED: {
+      const auto &value = event.payload.order_accepted;
+      entry.sequence = value.sequence_number;
+      entry.order_id = value.order_id;
+      entry.price = value.price;
+      entry.qty = value.qty;
+      entry.side = side_code(value.side);
+      std::memcpy(entry.symbol, value.symbol.data(), sizeof(entry.symbol));
+      break;
+    }
+    case matching::EventType::ORDER_RESTED: {
+      const auto &value = event.payload.order_rested;
+      entry.sequence = value.sequence_number;
+      entry.order_id = value.order_id;
+      entry.price = value.price;
+      entry.qty = value.qty;
+      entry.side = side_code(value.side);
+      std::memcpy(entry.symbol, value.symbol.data(), sizeof(entry.symbol));
+      break;
+    }
+    case matching::EventType::ORDER_REJECTED: {
+      const auto &value = event.payload.order_rejected;
+      entry.sequence = value.sequence_number;
+      entry.order_id = value.order_id;
+      entry.qty = static_cast<std::uint32_t>(value.reason_code);
+      break;
+    }
+    case matching::EventType::ORDER_REDUCED: {
+      const auto &value = event.payload.order_reduced;
+      entry.sequence = value.sequence_number;
+      entry.order_id = value.order_id;
+      entry.qty = value.new_qty;
+      break;
+    }
+    case matching::EventType::ORDER_PARTIALLY_FILLED: {
+      const auto &value = event.payload.order_partially_filled;
+      entry.sequence = value.sequence_number;
+      entry.order_id = value.order_id;
+      entry.qty = value.filled_qty;
+      entry.other_id = value.remaining_qty;
+      entry.price = value.price;
+      break;
+    }
+    case matching::EventType::ORDER_FILLED: {
+      const auto &value = event.payload.order_filled;
+      entry.sequence = value.sequence_number;
+      entry.order_id = value.order_id;
+      entry.qty = value.filled_qty;
+      entry.price = value.price;
+      break;
+    }
+    case matching::EventType::ORDER_CANCELED: {
+      const auto &value = event.payload.order_canceled;
+      entry.sequence = value.sequence_number;
+      entry.order_id = value.order_id;
+      entry.qty = value.canceled_qty;
+      break;
+    }
+    case matching::EventType::TRADE: {
+      const auto &value = event.payload.trade;
+      entry.sequence = value.sequence_number;
+      entry.order_id = value.buy_order_id;
+      entry.other_id = value.sell_order_id;
+      entry.price = value.price;
+      entry.qty = value.qty;
+      std::memcpy(entry.symbol, value.symbol.data(), sizeof(entry.symbol));
+      break;
+    }
+    }
+    ++tape_count_;
+  }
+
+  [[nodiscard]] static bool to_admin_command(const monitor::protocol::AdminMsg &msg,
+                                             AdminCommand &command) noexcept {
+    namespace mp = monitor::protocol;
+    command = AdminCommand{};
+    command.participant_id = msg.participant_id;
+    std::memcpy(command.symbol.data(), msg.symbol, command.symbol.size());
+    command.value = msg.value;
+    switch (msg.action) {
+    case mp::ADMIN_HALT:
+      command.action = AdminAction::HALT_EXCHANGE;
+      return true;
+    case mp::ADMIN_RESUME:
+      command.action = AdminAction::RESUME_EXCHANGE;
+      return true;
+    case mp::ADMIN_KILL:
+      command.action = AdminAction::KILL_PARTICIPANT;
+      return true;
+    case mp::ADMIN_REVIVE:
+      command.action = AdminAction::REVIVE_PARTICIPANT;
+      return true;
+    case mp::ADMIN_HALT_SYMBOL:
+      command.action = AdminAction::HALT_SYMBOL;
+      return true;
+    case mp::ADMIN_RESUME_SYMBOL:
+      command.action = AdminAction::RESUME_SYMBOL;
+      return true;
+    case mp::ADMIN_CANCEL_ALL:
+      command.action = AdminAction::CANCEL_ALL;
+      return true;
+    case mp::ADMIN_CANCEL_PARTICIPANT:
+      command.action = AdminAction::CANCEL_PARTICIPANT;
+      return true;
+    case mp::ADMIN_SET_COLLAR:
+      command.action = AdminAction::SET_COLLAR_BPS;
+      return true;
+    default:
+      return false;
+    }
+  }
+
+  // Market data thread: answers subscriptions and admin requests, and sends
+  // statistics plus the newest tape entries every 200 ms.
+  void service_monitor(core::Timestamp now) noexcept {
+    namespace mp = monitor::protocol;
+    if (monitor_fd_ < 0) {
+      return;
+    }
+
+    std::array<std::uint8_t, 256> buffer{};
+    for (int iteration = 0; iteration < 64; ++iteration) {
+      sockaddr_in from{};
+      const net::ByteCount received =
+          net::recv_from(monitor_fd_, buffer.data(), buffer.size(), from);
+      if (received < static_cast<net::ByteCount>(sizeof(mp::Header))) {
+        break;
+      }
+      const auto header = mp::decode<mp::Header>(
+          buffer.data(), static_cast<std::size_t>(received));
+      if (header.magic != mp::MONITOR_MAGIC) {
+        continue;
+      }
+      if (header.msg_type == mp::MSG_SUBSCRIBE) {
+        add_monitor_subscriber(from, now);
+      } else if (header.msg_type == mp::MSG_ADMIN &&
+                 received >= static_cast<net::ByteCount>(sizeof(mp::AdminMsg))) {
+        AdminCommand command{};
+        if (to_admin_command(mp::decode<mp::AdminMsg>(
+                                 buffer.data(), static_cast<std::size_t>(received)),
+                             command)) {
+          (void)monitor_admin_queue_.push(command);
+        }
+      }
+    }
+
+    if (now - last_monitor_send_ns_ < MONITOR_INTERVAL_NS) {
+      return;
+    }
+    last_monitor_send_ns_ = now;
+
+    bool any_subscriber = false;
+    for (MonitorSubscriber &subscriber : monitor_subscribers_) {
+      if (subscriber.active &&
+          now - subscriber.last_seen_ns > MONITOR_SUBSCRIBER_TIMEOUT_NS) {
+        subscriber.active = false;
+      }
+      any_subscriber = any_subscriber || subscriber.active;
+    }
+    if (!any_subscriber) {
+      tape_sent_ = tape_count_;
+      return;
+    }
+
+    const mp::StatsMsg stats = build_stats(now);
+    std::uint64_t first = tape_sent_;
+    if (tape_count_ - first > mp::MAX_TAPE_ENTRIES) {
+      first = tape_count_ - mp::MAX_TAPE_ENTRIES;
+    }
+    mp::TapeMsg tape{};
+    std::size_t count = 0;
+    for (std::uint64_t index = first; index < tape_count_; ++index) {
+      tape.entries[count++] = tape_[index % TAPE_RING];
+    }
+    tape_sent_ = tape_count_;
+    tape.count = static_cast<std::uint8_t>(count);
+    tape.header = mp::make_header<mp::TapeMsg>(mp::MSG_TAPE);
+    tape.header.length = static_cast<std::uint16_t>(mp::tape_message_length(count));
+
+    for (const MonitorSubscriber &subscriber : monitor_subscribers_) {
+      if (!subscriber.active) {
+        continue;
+      }
+      (void)net::send_to(monitor_fd_, &stats, sizeof(stats), subscriber.address);
+      if (count > 0) {
+        (void)net::send_to(monitor_fd_, &tape, tape.header.length,
+                           subscriber.address);
+      }
+    }
+  }
+
+  void add_monitor_subscriber(const sockaddr_in &from,
+                              core::Timestamp now) noexcept {
+    MonitorSubscriber *free_slot = nullptr;
+    for (MonitorSubscriber &subscriber : monitor_subscribers_) {
+      if (subscriber.active && net::same_endpoint(subscriber.address, from)) {
+        subscriber.last_seen_ns = now;
+        return;
+      }
+      if (!subscriber.active && free_slot == nullptr) {
+        free_slot = &subscriber;
+      }
+    }
+    if (free_slot != nullptr) {
+      free_slot->active = true;
+      free_slot->address = from;
+      free_slot->last_seen_ns = now;
+      // Give a new dashboard the most recent events instead of an empty tape.
+      const std::uint64_t backlog = monitor::protocol::MAX_TAPE_ENTRIES;
+      tape_sent_ = tape_count_ > backlog ? tape_count_ - backlog : 0;
+    }
+  }
+
+  [[nodiscard]] monitor::protocol::StatsMsg build_stats(core::Timestamp now) const noexcept {
+    namespace mp = monitor::protocol;
+    constexpr auto relaxed = std::memory_order_relaxed;
+    mp::StatsMsg stats{};
+    stats.header = mp::make_header<mp::StatsMsg>(mp::MSG_STATS);
+    stats.uptime_ns = now - start_ns_;
+    stats.sessions = gateway_->session_count();
+    stats.inbound_requests = inbound_count_.load(relaxed);
+    stats.risk_rejects = risk_reject_count_.load(relaxed);
+    stats.events = event_count_.load(relaxed);
+    stats.trades = trade_count_.load(relaxed);
+    stats.global_sequence = last_sequence_.load(relaxed);
+    stats.journal_records = journal_.records_written();
+    stats.journal_bytes = journal_.bytes_written();
+    stats.journal_syncs = journal_.syncs();
+    stats.replayed_records = replayed_records_;
+    const marketdata::PublisherStats &md = publisher_->stats();
+    stats.md_sequence = md.last_sequence.load(relaxed);
+    stats.md_packets = md.packets_sent.load(relaxed);
+    stats.md_messages = md.messages_sent.load(relaxed);
+    stats.md_snapshots = md.snapshots_sent.load(relaxed);
+    stats.md_subscribers = md.subscribers.load(relaxed);
+    stats.md_retransmit_requests = md.retransmit_requests.load(relaxed);
+    stats.md_retransmit_rejects = md.retransmit_rejects.load(relaxed);
+    stats.latency_count = latency_count_.load(relaxed);
+    stats.latency_p50_ns = latency_p50_.load(relaxed);
+    stats.latency_p90_ns = latency_p90_.load(relaxed);
+    stats.latency_p99_ns = latency_p99_.load(relaxed);
+    stats.latency_p999_ns = latency_p999_.load(relaxed);
+    stats.latency_max_ns = latency_max_.load(relaxed);
+    stats.latency_mean_ns = latency_mean_.load(relaxed);
+    stats.collar_bps = collar_bps_.load(relaxed);
+    for (std::size_t reason = 0; reason < risk::RISK_REJECT_REASON_COUNT;
+         ++reason) {
+      const std::uint64_t value = reject_by_reason_[reason].load(relaxed);
+      stats.reject_by_reason[reason] =
+          static_cast<std::uint32_t>(value > 0xFFFFFFFFULL ? 0xFFFFFFFFULL : value);
+    }
+    std::uint8_t killed = 0;
+    for (core::ParticipantId id = 0;
+         id < MAX_PARTICIPANTS && killed < mp::MAX_REPORTED_KILLED; ++id) {
+      if (risk_->participant_killed(id)) {
+        stats.killed[killed++] = id;
+      }
+    }
+    stats.killed_count = killed;
+    const std::uint64_t mask = halted_symbols_mask_.load(relaxed);
+    std::uint8_t halted = 0;
+    for (std::size_t index = 0;
+         index < risk_->instrument_count() && halted < mp::MAX_REPORTED_HALTED;
+         ++index) {
+      if ((mask & (1ULL << index)) != 0U) {
+        std::memcpy(stats.halted_symbols[halted++],
+                    risk_->instrument(index).symbol.data(), 8);
+      }
+    }
+    stats.halted_symbol_count = halted;
+    stats.exchange_halted = risk_->exchange_halted() ? 1U : 0U;
+    stats.journal_enabled = config_.journal_enabled ? 1U : 0U;
+    stats.instrument_count = static_cast<std::uint8_t>(risk_->instrument_count());
+    return stats;
   }
 
   void print_book(std::uint64_t key) const noexcept {
@@ -770,6 +1143,31 @@ private:
   std::atomic<std::uint64_t> print_book_request_{0};
   std::uint64_t replayed_records_{0};
   core::LatencyHistogram engine_latency_{};
+
+  // Monitor: engine-thread snapshot (written by the engine, read by the
+  // market data thread).
+  core::Timestamp last_engine_snapshot_ns_{0};
+  std::atomic<std::uint64_t> latency_count_{0};
+  std::atomic<std::uint64_t> latency_p50_{0};
+  std::atomic<std::uint64_t> latency_p90_{0};
+  std::atomic<std::uint64_t> latency_p99_{0};
+  std::atomic<std::uint64_t> latency_p999_{0};
+  std::atomic<std::uint64_t> latency_max_{0};
+  std::atomic<std::uint64_t> latency_mean_{0};
+  std::atomic<std::uint32_t> collar_bps_{0};
+  std::atomic<std::uint64_t> halted_symbols_mask_{0};
+  std::array<std::atomic<std::uint64_t>, risk::RISK_REJECT_REASON_COUNT>
+      reject_by_reason_{};
+
+  // Monitor: market-data-thread state.
+  int monitor_fd_{-1};
+  core::Timestamp start_ns_{0};
+  core::Timestamp last_monitor_send_ns_{0};
+  std::array<MonitorSubscriber, MAX_MONITOR_SUBSCRIBERS> monitor_subscribers_{};
+  std::array<monitor::protocol::TapeEntry, TAPE_RING> tape_{};
+  std::uint64_t tape_count_{0};
+  std::uint64_t tape_sent_{0};
+  AdminQueue monitor_admin_queue_{};
 };
 
 } // namespace exchange

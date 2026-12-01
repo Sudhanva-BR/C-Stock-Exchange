@@ -1,0 +1,973 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exchange Monitor</title>
+<style>
+/* Layout: a header strip, the pipeline across the full width, then a
+   12-column grid of panels that collapses to one column on narrow screens. */
+:root {
+  --bg: #0e141d;
+  --panel: #151d29;
+  --panel-2: #1b2534;
+  --line: #273345;
+  --fg: #dbe3ee;
+  --muted: #8796ab;
+  --faint: #5b6a80;
+  --accent: #e0a33a;
+  --accent-soft: rgba(224, 163, 58, 0.14);
+  --bid: #35b27f;
+  --bid-soft: rgba(53, 178, 127, 0.16);
+  --ask: #ec6a5e;
+  --ask-soft: rgba(236, 106, 94, 0.16);
+  --info: #6aa2f2;
+  --info-soft: rgba(106, 162, 242, 0.14);
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--fg); font: 13px/1.45 var(--font); padding: 0 16px 32px; }
+.num, td.n, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- header */
+header.top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; padding: 14px 0 12px; border-bottom: 1px solid var(--line); }
+.brand { font-weight: 700; font-size: 16px; letter-spacing: 0.01em; display: flex; align-items: center; gap: 8px; }
+.brand .mark { width: 10px; height: 10px; background: var(--accent); border-radius: 2px; transform: rotate(45deg); }
+.pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+.pill.ok .dot { background: var(--bid); box-shadow: 0 0 0 3px var(--bid-soft); }
+.pill.warn .dot { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.pill.bad .dot { background: var(--ask); box-shadow: 0 0 0 3px var(--ask-soft); }
+.pill.state-halted { background: var(--ask-soft); border-color: var(--ask); color: var(--ask); font-weight: 600; }
+.pill.state-trading { background: var(--bid-soft); border-color: transparent; color: var(--bid); font-weight: 600; }
+.headstats { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--muted); }
+.headstats b { color: var(--fg); font-weight: 600; }
+
+/* ---------- panels */
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; min-width: 0; display: flex; flex-direction: column; }
+.panel > h2 { margin: 0; padding: 9px 12px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
+.panel > h2 .hint { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--faint); }
+.panel .body { padding: 10px 12px; min-width: 0; }
+.panel .scroll { overflow: auto; }
+.span-12 { grid-column: span 12; } .span-8 { grid-column: span 8; } .span-7 { grid-column: span 7; }
+.span-6 { grid-column: span 6; } .span-5 { grid-column: span 5; } .span-4 { grid-column: span 4; } .span-3 { grid-column: span 3; }
+@media (max-width: 1280px) { .span-3 { grid-column: span 6; } .span-4 { grid-column: span 6; } .span-5 { grid-column: span 6; } .span-7 { grid-column: span 6; } .span-8 { grid-column: span 12; } }
+@media (max-width: 820px) { .grid > .panel { grid-column: span 12; } .headstats { margin-left: 0; } }
+
+/* ---------- pipeline */
+.pipeline { display: grid; grid-template-columns: repeat(5, minmax(120px, 1fr)); column-gap: 28px; row-gap: 22px; padding: 14px 12px 16px; position: relative; overflow-x: auto; }
+.stage { position: relative; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; min-width: 0; transition: border-color 0.3s; }
+.stage.hot { border-color: var(--accent); }
+.stage .name { font-weight: 650; font-size: 13px; display: flex; justify-content: space-between; gap: 6px; }
+.stage .name small { color: var(--faint); font-weight: 400; font-size: 11px; }
+.stage .rate { font-family: var(--mono); font-size: 20px; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+.stage .rate small { font-size: 11px; color: var(--muted); margin-left: 2px; }
+.stage dl { margin: 6px 0 0; display: grid; grid-template-columns: auto 1fr; gap: 1px 10px; font-size: 12px; }
+.stage dt { color: var(--muted); }
+.stage dd { margin: 0; text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.stage .arrow { position: absolute; top: 50%; right: -28px; width: 28px; height: 14px; transform: translateY(-50%); overflow: hidden; }
+.stage .arrow::before { content: ""; position: absolute; left: 2px; right: 6px; top: 6px; height: 2px; background: var(--line); }
+.stage .arrow::after { content: ""; position: absolute; right: 2px; top: 3px; border: 4px solid transparent; border-left: 6px solid var(--line); }
+.flow { position: absolute; top: 5px; left: 0; width: 4px; height: 4px; border-radius: 50%; background: var(--accent); opacity: 0; }
+.flow.on { opacity: 1; animation: flow var(--dur, 1s) linear infinite; }
+.flow.d2 { animation-delay: calc(var(--dur, 1s) / -3); } .flow.d3 { animation-delay: calc(var(--dur, 1s) / -1.5); }
+@keyframes flow { from { transform: translateX(0); } to { transform: translateX(22px); } }
+.stage.journal { grid-column: 3; }
+.stage.journal .down { position: absolute; left: 50%; top: -22px; width: 2px; height: 22px; background: var(--line); }
+.stage.journal .down::after { content: ""; position: absolute; left: -4px; bottom: 0; border: 4px solid transparent; border-top: 6px solid var(--line); }
+.pipeline .note { grid-column: 4 / span 2; align-self: center; color: var(--muted); font-size: 12px; }
+@media (prefers-reduced-motion: reduce) { .flow.on { animation: none; } }
+
+/* ---------- tables */
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: 4px 6px; text-align: left; white-space: nowrap; }
+th { font-size: 11px; font-weight: 500; color: var(--faint); border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
+td { border-bottom: 1px solid rgba(39, 51, 69, 0.55); }
+td.n, th.n { text-align: right; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: var(--panel-2); }
+tr.selected td { background: var(--accent-soft); }
+.up { color: var(--bid); } .down { color: var(--ask); }
+.buy { color: var(--bid); } .sell { color: var(--ask); }
+.tag { display: inline-block; padding: 0 6px; border-radius: 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.02em; }
+.tag.halted { background: var(--ask-soft); color: var(--ask); }
+.tag.trading { background: var(--bid-soft); color: var(--bid); }
+.empty { color: var(--faint); padding: 10px 0; }
+
+/* ---------- symbol detail */
+.detail-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; }
+.detail-head .sym { font-size: 20px; font-weight: 700; }
+.detail-head .last { font-family: var(--mono); font-size: 22px; }
+.detail-head .meta { color: var(--muted); }
+canvas.chart { width: 100%; height: 190px; display: block; margin-top: 8px; }
+.ladder { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+.ladder table td { position: relative; }
+.ladder .bar { position: absolute; top: 2px; bottom: 2px; right: 0; border-radius: 2px; pointer-events: none; }
+.ladder .bids .bar { background: var(--bid-soft); }
+.ladder .asks .bar { background: var(--ask-soft); left: 0; right: auto; }
+.ladder td span { position: relative; }
+.ladder tr { cursor: pointer; }
+.ladder tr:hover td { background: var(--panel-2); }
+.spread { text-align: center; color: var(--muted); font-size: 12px; margin-top: 6px; }
+
+/* ---------- tape */
+.tape { font-family: var(--mono); font-size: 12px; }
+.tape .row { display: grid; grid-template-columns: 70px 96px 1fr; gap: 8px; padding: 2px 0; border-bottom: 1px solid rgba(39, 51, 69, 0.55); }
+.tape .row.fresh { animation: fresh 1.2s ease-out; }
+@keyframes fresh { from { background: var(--accent-soft); } to { background: transparent; } }
+.tape .gap { color: var(--faint); font-size: 11px; padding: 1px 0 1px 78px; }
+.ev { font-weight: 600; }
+.ev.TRADE { color: var(--accent); } .ev.REJECTED { color: var(--ask); } .ev.CANCELED { color: var(--muted); }
+.ev.ACCEPTED, .ev.RESTED { color: var(--info); } .ev.FILLED, .ev.PARTIAL_FILL { color: var(--bid); }
+
+/* ---------- latency + rejects */
+.lat { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.lat div { background: var(--panel-2); border-radius: 6px; padding: 6px 8px; }
+.lat span { display: block; color: var(--muted); font-size: 11px; }
+.lat b { font-family: var(--mono); font-size: 15px; font-weight: 600; }
+canvas.spark { width: 100%; height: 60px; display: block; margin-top: 10px; }
+.bars { display: grid; gap: 5px; margin-top: 4px; }
+.bars .r { display: grid; grid-template-columns: 170px 1fr 50px; gap: 8px; align-items: center; font-size: 12px; }
+.bars .track { height: 8px; background: var(--panel-2); border-radius: 4px; overflow: hidden; }
+.bars .fill { height: 100%; background: var(--ask); border-radius: 4px; }
+
+/* ---------- forms */
+.ticket { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.ticket label { display: grid; gap: 3px; color: var(--muted); font-size: 11px; }
+.ticket input, .ticket select, .admin input { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; min-width: 0; width: 100%; }
+.sidepick { grid-column: span 2; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.sidepick button { padding: 7px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); font-weight: 600; }
+.sidepick button.active.b { background: var(--bid); border-color: var(--bid); color: #06150e; }
+.sidepick button.active.s { background: var(--ask); border-color: var(--ask); color: #1d0705; }
+.submit { grid-column: span 2; padding: 8px; border-radius: 6px; border: 0; font-weight: 700; }
+.submit.b { background: var(--bid); color: #06150e; } .submit.s { background: var(--ask); color: #1d0705; }
+.submit:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn { padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); }
+.btn:hover { border-color: var(--muted); }
+.btn.danger { border-color: var(--ask); color: var(--ask); }
+.btn.go { border-color: var(--bid); color: var(--bid); }
+.btn.small { padding: 1px 7px; font-size: 11px; }
+.btn.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.admin { display: grid; gap: 10px; }
+.admin .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.admin .row > span { color: var(--muted); min-width: 92px; }
+.admin input { width: 80px; }
+.log { font-family: var(--mono); font-size: 12px; display: grid; gap: 2px; }
+.log .good { color: var(--bid); } .log .bad { color: var(--ask); } .log .info { color: var(--fg); }
+.log time { color: var(--faint); margin-right: 8px; }
+.toast { position: fixed; right: max(16px, env(safe-area-inset-right, 0px)); bottom: 16px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 9px 14px; max-width: 360px; box-shadow: 0 8px 30px rgba(0,0,0,0.4); }
+.toast.bad { border-color: var(--ask); }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; }
+.kv dt { color: var(--muted); } .kv dd { margin: 0; text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.subtitle { color: var(--muted); font-size: 12px; margin: 0 0 6px; }
+.disconnected { padding: 40px 16px; text-align: center; color: var(--muted); }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="brand"><span class="mark"></span>Exchange Monitor</div>
+  <div class="pills">
+    <span class="pill" id="pill-dash"><span class="dot"></span>dashboard</span>
+    <span class="pill" id="pill-gateway"><span class="dot"></span>gateway</span>
+    <span class="pill" id="pill-feed"><span class="dot"></span>market data</span>
+    <span class="pill" id="pill-monitor"><span class="dot"></span>monitor</span>
+    <span class="pill" id="pill-state">exchange</span>
+  </div>
+  <div class="headstats">
+    <span>global seq <b class="num" id="hs-seq">–</b></span>
+    <span>sessions <b class="num" id="hs-sessions">–</b></span>
+    <span>trades <b class="num" id="hs-trades">–</b></span>
+    <span>uptime <b class="num" id="hs-uptime">–</b></span>
+  </div>
+</header>
+
+<div class="grid">
+  <!-- Pipeline -->
+  <section class="panel span-12" aria-label="Pipeline">
+    <h2>Order pipeline <span class="hint">live throughput of each stage, per second</span></h2>
+    <div class="pipeline">
+      <div class="stage" id="st-gateway">
+        <div class="name">Gateway <small>binary TCP</small></div>
+        <div class="rate"><span id="r-gateway">0</span><small>req/s</small></div>
+        <dl><dt>sessions</dt><dd id="v-sessions">–</dd><dt>requests</dt><dd id="v-inbound">–</dd></dl>
+        <div class="arrow"><i class="flow"></i><i class="flow d2"></i><i class="flow d3"></i></div>
+      </div>
+      <div class="stage" id="st-risk">
+        <div class="name">Risk <small>collars · kill switch</small></div>
+        <div class="rate"><span id="r-risk">0</span><small>passed/s</small></div>
+        <dl><dt>rejected</dt><dd id="v-rejects">–</dd><dt>collar</dt><dd id="v-collar">–</dd></dl>
+        <div class="arrow"><i class="flow"></i><i class="flow d2"></i><i class="flow d3"></i></div>
+      </div>
+      <div class="stage" id="st-seq">
+        <div class="name">Sequencer <small>one global order</small></div>
+        <div class="rate"><span id="r-seq">0</span><small>seq/s</small></div>
+        <dl><dt>last seq</dt><dd id="v-seq">–</dd><dt>engine p50</dt><dd id="v-p50">–</dd></dl>
+        <div class="arrow"><i class="flow"></i><i class="flow d2"></i><i class="flow d3"></i></div>
+      </div>
+      <div class="stage" id="st-engine">
+        <div class="name">Matching engine <small>price-time</small></div>
+        <div class="rate"><span id="r-trades">0</span><small>trades/s</small></div>
+        <dl><dt>events/s</dt><dd id="v-events-rate">–</dd><dt>trades</dt><dd id="v-trades">–</dd></dl>
+        <div class="arrow"><i class="flow"></i><i class="flow d2"></i><i class="flow d3"></i></div>
+      </div>
+      <div class="stage" id="st-md">
+        <div class="name">Market data <small>UDP</small></div>
+        <div class="rate"><span id="r-md">0</span><small>msgs/s</small></div>
+        <dl><dt>subscribers</dt><dd id="v-md-subs">–</dd><dt>retransmits</dt><dd id="v-md-rtx">–</dd></dl>
+      </div>
+      <div class="stage journal" id="st-journal">
+        <span class="down"></span>
+        <div class="name">Journal <small>append · replay</small></div>
+        <div class="rate"><span id="r-journal">0</span><small>records/s</small></div>
+        <dl><dt>records</dt><dd id="v-j-records">–</dd><dt>size</dt><dd id="v-j-bytes">–</dd><dt>fsyncs</dt><dd id="v-j-syncs">–</dd><dt>replayed</dt><dd id="v-j-replayed">–</dd></dl>
+      </div>
+      <div class="note" id="pipeline-note">Every order enters through the gateway, is checked by risk, numbered by the sequencer and written to the journal, then matched. Engine events fan out to the traders and to the public UDP feed.</div>
+    </div>
+  </section>
+
+  <!-- Markets -->
+  <section class="panel span-4" aria-label="Markets">
+    <h2>Markets <span class="hint">click a row</span></h2>
+    <div class="body scroll" style="max-height: 420px; padding-top: 4px;">
+      <table>
+        <thead><tr><th>Symbol</th><th class="n">Last</th><th class="n">Chg</th><th class="n">Bid</th><th class="n">Ask</th><th class="n">Trades</th><th></th></tr></thead>
+        <tbody id="markets"><tr><td colspan="7" class="empty">Waiting for market data…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Symbol detail -->
+  <section class="panel span-5" aria-label="Order book">
+    <h2>Order book <span class="hint">click a level to use its price</span></h2>
+    <div class="body">
+      <div class="detail-head">
+        <span class="sym" id="d-sym">–</span>
+        <span class="last" id="d-last">–</span>
+        <span class="meta" id="d-meta"></span>
+      </div>
+      <canvas class="chart" id="chart" aria-label="Trade price chart"></canvas>
+      <div class="ladder">
+        <div class="bids"><table><thead><tr><th class="n">Qty</th><th class="n">Bid</th></tr></thead><tbody id="ladder-bids"></tbody></table></div>
+        <div class="asks"><table><thead><tr><th>Ask</th><th>Qty</th></tr></thead><tbody id="ladder-asks"></tbody></table></div>
+      </div>
+      <div class="spread" id="d-spread"></div>
+    </div>
+  </section>
+
+  <!-- Trades -->
+  <section class="panel span-3" aria-label="Trades">
+    <h2>Trades <span class="hint" id="trades-hint">all symbols</span></h2>
+    <div class="body scroll" style="max-height: 420px; padding-top: 4px;">
+      <table>
+        <thead><tr><th>Time</th><th>Sym</th><th class="n">Price</th><th class="n">Qty</th></tr></thead>
+        <tbody id="trades"><tr><td colspan="4" class="empty">No trades yet.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Order ticket -->
+  <section class="panel span-3" aria-label="Order ticket">
+    <h2>Order ticket <span class="hint" id="ticket-user"></span></h2>
+    <div class="body">
+      <form class="ticket" id="ticket" autocomplete="off">
+        <div class="sidepick">
+          <button type="button" class="b active" id="side-buy">Buy</button>
+          <button type="button" class="s" id="side-sell">Sell</button>
+        </div>
+        <label>Symbol<select id="f-symbol"></select></label>
+        <label>Type
+          <select id="f-type">
+            <option value="limit">Limit</option>
+            <option value="market">Market</option>
+            <option value="ioc">Limit IOC</option>
+            <option value="fok">Limit FOK</option>
+            <option value="postonly">Post-only</option>
+            <option value="iceberg">Iceberg</option>
+            <option value="stop">Stop</option>
+            <option value="stoplimit">Stop-limit</option>
+          </select>
+        </label>
+        <label>Quantity<input id="f-qty" type="number" min="1" step="1" value="100"></label>
+        <label id="l-price">Price<input id="f-price" type="number" min="0" step="0.01"></label>
+        <label id="l-display" hidden>Display qty<input id="f-display" type="number" min="1" step="1" value="20"></label>
+        <label id="l-trigger" hidden>Trigger<input id="f-trigger" type="number" min="0" step="0.01"></label>
+        <button type="submit" class="submit b" id="f-submit">Buy</button>
+      </form>
+    </div>
+  </section>
+
+  <!-- My orders / positions -->
+  <section class="panel span-5" aria-label="My orders and positions">
+    <h2>My orders and P&amp;L <span class="hint" id="pnl-total"></span></h2>
+    <div class="body scroll" style="max-height: 320px;">
+      <p class="subtitle">Open orders <button class="btn small" id="cancel-mine" type="button">Cancel all</button></p>
+      <table>
+        <thead><tr><th>Id</th><th>Sym</th><th>Side</th><th>Type</th><th class="n">Price</th><th class="n">Left</th><th></th></tr></thead>
+        <tbody id="orders"></tbody>
+      </table>
+      <p class="subtitle" style="margin-top: 12px;">Positions</p>
+      <table>
+        <thead><tr><th>Sym</th><th class="n">Qty</th><th class="n">Avg</th><th class="n">Mark</th><th class="n">Realized</th><th class="n">Unrealized</th></tr></thead>
+        <tbody id="positions"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Activity log -->
+  <section class="panel span-4" aria-label="Activity">
+    <h2>Activity <span class="hint">replies from the exchange</span></h2>
+    <div class="body scroll" style="max-height: 320px;"><div class="log" id="log"></div></div>
+  </section>
+
+  <!-- Sequencer tape -->
+  <section class="panel span-5" aria-label="Sequencer tape">
+    <h2>Sequencer tape <span class="hint">engine events in global order</span></h2>
+    <div class="body scroll" style="max-height: 360px;">
+      <p class="subtitle">One counter numbers every inbound request and every event it causes. A request takes the number just before its first event; the dashboard samples the newest events every 200 ms.</p>
+      <div class="tape" id="tape"></div>
+    </div>
+  </section>
+
+  <!-- Latency + rejects -->
+  <section class="panel span-4" aria-label="Latency and risk">
+    <h2>Engine latency <span class="hint">risk + sequence + match per request</span></h2>
+    <div class="body">
+      <div class="lat">
+        <div><span>p50</span><b id="l-p50">–</b></div>
+        <div><span>p90</span><b id="l-p90">–</b></div>
+        <div><span>p99</span><b id="l-p99">–</b></div>
+        <div><span>p99.9</span><b id="l-p999">–</b></div>
+        <div><span>max</span><b id="l-max">–</b></div>
+      </div>
+      <canvas class="spark" id="spark" aria-label="p50 and p99 over time"></canvas>
+      <p class="subtitle" style="margin-top: 12px;">Risk rejects by reason</p>
+      <div class="bars" id="rejects"><div class="empty">No rejects yet.</div></div>
+    </div>
+  </section>
+
+  <!-- Admin + feed health -->
+  <section class="panel span-3" aria-label="Admin">
+    <h2>Admin and feed</h2>
+    <div class="body admin">
+      <div class="row"><span>Exchange</span>
+        <button class="btn danger" id="a-halt" type="button">Halt</button>
+        <button class="btn go" id="a-resume" type="button">Resume</button>
+      </div>
+      <div class="row"><span>Participant</span>
+        <input id="a-participant" type="number" min="0" value="101" aria-label="Participant id">
+        <button class="btn danger" id="a-kill" type="button">Kill</button>
+        <button class="btn go" id="a-revive" type="button">Revive</button>
+      </div>
+      <div class="row"><span id="a-symbol-label">Symbol</span>
+        <button class="btn danger" id="a-halt-sym" type="button">Halt</button>
+        <button class="btn go" id="a-resume-sym" type="button">Resume</button>
+      </div>
+      <div class="row"><span>Collar (bps)</span>
+        <input id="a-collar" type="number" min="0" value="1000" aria-label="Collar in basis points">
+        <button class="btn" id="a-collar-set" type="button">Set</button>
+      </div>
+      <div class="row"><span>Mass cancel</span>
+        <button class="btn danger" id="a-cancel-all" type="button">All orders</button>
+      </div>
+      <div class="row" style="margin-top: 4px;"><span>Feed loss</span>
+        <button class="btn on" data-loss="0" type="button">Off</button>
+        <button class="btn" data-loss="50" type="button">1/50</button>
+        <button class="btn" data-loss="10" type="button">1/10</button>
+      </div>
+      <dl class="kv" id="feed-kv"></dl>
+      <p class="subtitle" id="killed-line"></p>
+    </div>
+  </section>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script>
+(() => {
+  "use strict";
+
+  // ------------------------------------------------------------- state
+  const state = {
+    last: null,
+    selected: null,
+    side: "buy",
+    series: new Map(),        // symbol -> [{t, p}]
+    trades: [],               // recent trades, newest first
+    seenTrades: new Set(),
+    tape: [],                 // newest first
+    lastTapeSeq: 0,
+    freshTape: new Set(),
+    prevStats: null,
+    rates: {},
+    latHistory: [],
+    priceTouched: false,
+    connected: false,
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const fmtPx = (p) => (p === undefined || p === null || p === 0) ? "–" : Number(p).toFixed(Math.abs(p * 100 - Math.round(p * 100)) > 1e-6 ? 4 : 2);
+  const fmtInt = (n) => (n === undefined || n === null) ? "–" : Number(n).toLocaleString("en-US");
+  const fmtSigned = (n) => (n > 0 ? "+" : "") + Number(n).toFixed(2);
+  const fmtTime = (ms) => new Date(ms).toLocaleTimeString("en-GB", { hour12: false });
+  const fmtNs = (ns) => {
+    if (!ns) return "–";
+    if (ns < 1000) return ns + " ns";
+    if (ns < 1e6) return (ns / 1000).toFixed(ns < 1e4 ? 1 : 0) + " µs";
+    return (ns / 1e6).toFixed(2) + " ms";
+  };
+  const fmtBytes = (b) => b < 1024 ? b + " B" : b < 1048576 ? (b / 1024).toFixed(1) + " KB" : (b / 1048576).toFixed(2) + " MB";
+  const fmtUptime = (ms) => {
+    const s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    return (h ? h + "h " : "") + m + "m " + (s % 60) + "s";
+  };
+  const fmtRate = (r) => r === undefined ? "–" : r >= 100 ? Math.round(r).toLocaleString("en-US") : r >= 10 ? r.toFixed(0) : r.toFixed(1);
+
+  function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+  function setPill(id, cls, text) {
+    const el = $(id);
+    el.className = "pill " + cls;
+    el.lastChild.textContent = text;
+  }
+
+  let toastTimer = null;
+  function toast(text, bad) {
+    const el = $("toast");
+    el.textContent = text;
+    el.className = "toast" + (bad ? " bad" : "");
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 3500);
+  }
+
+  async function post(path, params) {
+    const query = new URLSearchParams(params).toString();
+    try {
+      const response = await fetch(path + (query ? "?" + query : ""), { method: "POST" });
+      const body = await response.json().catch(() => ({ ok: false, error: "bad response" }));
+      if (!body.ok) toast(body.error || "request failed", true);
+      return body;
+    } catch (error) {
+      toast("dashboard not reachable", true);
+      return { ok: false };
+    }
+  }
+
+  // ------------------------------------------------------------ stream
+  function connect() {
+    const source = new EventSource("/events");
+    source.addEventListener("history", (event) => {
+      const data = JSON.parse(event.data);
+      for (const [sym, points] of Object.entries(data.symbols || {})) {
+        state.series.set(sym, points.map(([t, p]) => ({ t, p })));
+      }
+    });
+    source.onmessage = (event) => {
+      state.connected = true;
+      ingest(JSON.parse(event.data));
+      scheduleRender();
+    };
+    source.onerror = () => {
+      state.connected = false;
+      setPill("pill-dash", "bad", "dashboard offline");
+    };
+  }
+
+  function ingest(s) {
+    // Trades: dedupe by match id, feed the price series.
+    for (const t of s.trades || []) {
+      const key = t.id + ":" + t.s;
+      if (state.seenTrades.has(key)) continue;
+      state.seenTrades.add(key);
+      state.trades.unshift(t);
+      const series = state.series.get(t.s) || [];
+      const tail = series[series.length - 1];
+      if (tail && tail.t > t.t) {
+        // Already delivered in the history snapshot, or arrived out of order.
+        if (!series.some((pt) => pt.t === t.t && pt.p === t.p)) {
+          const at = series.findIndex((pt) => pt.t > t.t);
+          series.splice(at, 0, { t: t.t, p: t.p });
+        }
+      } else if (!(tail && tail.t === t.t && tail.p === t.p)) {
+        series.push({ t: t.t, p: t.p });
+      }
+      if (series.length > 400) series.splice(0, series.length - 400);
+      state.series.set(t.s, series);
+    }
+    if (state.trades.length > 200) {
+      for (const t of state.trades.splice(200)) state.seenTrades.delete(t.id + ":" + t.s);
+    }
+
+    // Tape: keep entries newer than what we have.
+    state.freshTape.clear();
+    for (const e of s.tape || []) {
+      if (e.seq <= state.lastTapeSeq && state.lastTapeSeq - e.seq < 1e6) continue;
+      state.tape.unshift(e);
+      state.freshTape.add(e.seq);
+      state.lastTapeSeq = e.seq;
+    }
+    if (state.tape.length > 80) state.tape.length = 80;
+
+    // Rates from consecutive exchange snapshots.
+    const x = s.exchange;
+    if (x && !x.stale) {
+      const p = state.prevStats;
+      if (p && x.uptime_ms > p.uptime_ms) {
+        const dt = (x.uptime_ms - p.uptime_ms) / 1000;
+        const raw = {
+          gateway: (x.inbound - p.inbound) / dt,
+          risk: ((x.inbound - x.risk_rejects) - (p.inbound - p.risk_rejects)) / dt,
+          seq: (x.sequence - p.sequence) / dt,
+          events: (x.events - p.events) / dt,
+          trades: (x.trades - p.trades) / dt,
+          md: (x.md.messages - p.md.messages) / dt,
+          journal: (x.journal.records - p.journal.records) / dt,
+        };
+        for (const [k, v] of Object.entries(raw)) {
+          const prev = state.rates[k] ?? v;
+          state.rates[k] = Math.max(0, prev * 0.6 + v * 0.4);
+        }
+        state.prevStats = x;
+      } else if (!p || x.uptime_ms < p.uptime_ms) {
+        state.prevStats = x;
+      }
+      const lh = state.latHistory;
+      if (!lh.length || lh[lh.length - 1].count !== x.latency.count) {
+        lh.push({ p50: x.latency.p50, p99: x.latency.p99, count: x.latency.count });
+        if (lh.length > 150) lh.shift();
+      }
+    }
+
+    if (!state.selected && s.symbols && s.symbols.length) state.selected = s.symbols[0].s;
+    state.last = s;
+  }
+
+  let renderQueued = false;
+  function scheduleRender() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => { renderQueued = false; render(); });
+  }
+
+  // ------------------------------------------------------------ render
+  function render() {
+    const s = state.last;
+    if (!s) return;
+    renderHeader(s);
+    renderPipeline(s);
+    renderMarkets(s);
+    renderDetail(s);
+    renderTrades();
+    renderTicketSymbols(s);
+    renderOrders(s);
+    renderLog(s);
+    renderTape();
+    renderLatency(s);
+    renderAdmin(s);
+  }
+
+  function renderHeader(s) {
+    setPill("pill-dash", state.connected ? "ok" : "bad", "dashboard");
+    setPill("pill-gateway", s.links.gateway ? "ok" : "bad", s.links.gateway ? "gateway: " + s.user.name : "gateway offline");
+    const feed = s.links.feed;
+    setPill("pill-feed", feed === "synced" ? "ok" : feed === "closed" ? "bad" : "warn", "market data " + feed);
+    setPill("pill-monitor", s.links.monitor ? "ok" : "bad", s.links.monitor ? "monitor" : "monitor offline");
+    const x = s.exchange;
+    const pill = $("pill-state");
+    if (x && !x.stale) {
+      pill.className = "pill " + (x.halted ? "state-halted" : "state-trading");
+      pill.textContent = x.halted ? "HALTED" : "TRADING";
+      $("hs-seq").textContent = fmtInt(x.sequence);
+      $("hs-sessions").textContent = fmtInt(x.sessions);
+      $("hs-trades").textContent = fmtInt(x.trades);
+      $("hs-uptime").textContent = fmtUptime(x.uptime_ms);
+    } else {
+      pill.className = "pill";
+      pill.textContent = "exchange unknown";
+    }
+  }
+
+  function setFlow(stageId, rate) {
+    const stage = $(stageId);
+    if (!stage) return;
+    stage.classList.toggle("hot", rate > 0.5);
+    const arrow = stage.querySelector(".arrow");
+    if (!arrow) return;
+    const on = rate > 0.5;
+    const dur = on ? Math.max(0.25, Math.min(2.4, 6 / Math.sqrt(rate))) : 1;
+    arrow.style.setProperty("--dur", dur.toFixed(2) + "s");
+    for (const dot of arrow.querySelectorAll(".flow")) dot.classList.toggle("on", on);
+  }
+
+  function renderPipeline(s) {
+    const x = s.exchange;
+    const r = state.rates;
+    if (!x) return;
+    $("r-gateway").textContent = fmtRate(r.gateway);
+    $("r-risk").textContent = fmtRate(r.risk);
+    $("r-seq").textContent = fmtRate(r.seq);
+    $("r-trades").textContent = fmtRate(r.trades);
+    $("r-md").textContent = fmtRate(r.md);
+    $("r-journal").textContent = x.journal.enabled ? fmtRate(r.journal) : "off";
+    $("v-sessions").textContent = fmtInt(x.sessions);
+    $("v-inbound").textContent = fmtInt(x.inbound);
+    $("v-rejects").textContent = fmtInt(x.risk_rejects);
+    $("v-collar").textContent = x.collar_bps ? (x.collar_bps / 100).toFixed(1) + "%" : "off";
+    $("v-seq").textContent = fmtInt(x.sequence);
+    $("v-p50").textContent = fmtNs(x.latency.p50);
+    $("v-events-rate").textContent = fmtRate(r.events);
+    $("v-trades").textContent = fmtInt(x.trades);
+    $("v-md-subs").textContent = fmtInt(x.md.subscribers);
+    $("v-md-rtx").textContent = fmtInt(x.md.retransmit_requests);
+    $("v-j-records").textContent = fmtInt(x.journal.records);
+    $("v-j-bytes").textContent = fmtBytes(x.journal.bytes);
+    $("v-j-syncs").textContent = fmtInt(x.journal.syncs);
+    $("v-j-replayed").textContent = fmtInt(x.journal.replayed);
+    setFlow("st-gateway", r.gateway || 0);
+    setFlow("st-risk", r.risk || 0);
+    setFlow("st-seq", r.seq || 0);
+    setFlow("st-engine", r.events || 0);
+    $("st-md").classList.toggle("hot", (r.md || 0) > 0.5);
+    $("st-journal").classList.toggle("hot", (r.journal || 0) > 0.5);
+  }
+
+  function changeOf(sym) {
+    const ref = sym.ref || 0;
+    return ref && sym.last ? ((sym.last - ref) / ref) * 100 : 0;
+  }
+
+  function renderMarkets(s) {
+    if (!s.symbols.length) return;
+    const rows = s.symbols.map((sym) => {
+      const chg = changeOf(sym);
+      const bid = sym.bids[0], ask = sym.asks[0];
+      const cls = chg > 0 ? "up" : chg < 0 ? "down" : "";
+      return `<tr class="clickable${sym.s === state.selected ? " selected" : ""}" data-sym="${esc(sym.s)}">
+        <td><b>${esc(sym.s)}</b></td>
+        <td class="n">${fmtPx(sym.last)}</td>
+        <td class="n ${cls}">${sym.last ? fmtSigned(chg) + "%" : "–"}</td>
+        <td class="n buy">${bid ? fmtPx(bid[0]) : "–"}</td>
+        <td class="n sell">${ask ? fmtPx(ask[0]) : "–"}</td>
+        <td class="n">${fmtInt(sym.trades)}</td>
+        <td>${sym.status === "halted" ? '<span class="tag halted">HALT</span>' : ""}</td></tr>`;
+    });
+    $("markets").innerHTML = rows.join("");
+  }
+
+  function selectedSymbol(s) {
+    return s.symbols.find((sym) => sym.s === state.selected) || null;
+  }
+
+  function renderDetail(s) {
+    const sym = selectedSymbol(s);
+    if (!sym) return;
+    const chg = changeOf(sym);
+    $("d-sym").textContent = sym.s;
+    $("d-last").textContent = fmtPx(sym.last);
+    $("d-last").className = "last " + (chg > 0 ? "up" : chg < 0 ? "down" : "");
+    $("d-meta").innerHTML = `ref ${fmtPx(sym.ref)} · ${sym.last ? `<span class="${chg >= 0 ? "up" : "down"}">${fmtSigned(chg)}%</span> · ` : ""}vol ${fmtInt(sym.volume)} · tick ${fmtPx(sym.tick)}${sym.status === "halted" ? ' · <span class="tag halted">HALTED</span>' : ""}`;
+
+    const maxQty = Math.max(1, ...sym.bids.map((l) => l[1]), ...sym.asks.map((l) => l[1]));
+    $("ladder-bids").innerHTML = sym.bids.map(([p, q]) =>
+      `<tr data-price="${p}"><td class="n"><div class="bar" style="width:${(q / maxQty * 100).toFixed(1)}%"></div><span>${fmtInt(q)}</span></td><td class="n buy"><span>${fmtPx(p)}</span></td></tr>`).join("") || '<tr><td colspan="2" class="empty">no bids</td></tr>';
+    $("ladder-asks").innerHTML = sym.asks.map(([p, q]) =>
+      `<tr data-price="${p}"><td class="sell"><div class="bar" style="width:${(q / maxQty * 100).toFixed(1)}%"></div><span>${fmtPx(p)}</span></td><td><span>${fmtInt(q)}</span></td></tr>`).join("") || '<tr><td colspan="2" class="empty">no asks</td></tr>';
+    const bid = sym.bids[0], ask = sym.asks[0];
+    $("d-spread").textContent = bid && ask ? `spread ${(ask[0] - bid[0]).toFixed(2)} · ${(((ask[0] - bid[0]) / ((ask[0] + bid[0]) / 2)) * 10000).toFixed(1)} bps` : "";
+    $("a-symbol-label").textContent = sym.s;
+    $("trades-hint").textContent = "newest first";
+
+    if (!state.priceTouched && $("f-symbol").value === sym.s) {
+      const touch = state.side === "buy" ? ask : bid;
+      if (touch) $("f-price").value = touch[0];
+    }
+    drawChart(sym);
+  }
+
+  function drawChart(sym) {
+    const canvas = $("chart");
+    const ratio = window.devicePixelRatio || 1;
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    if (!width || !height) return;
+    if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    const series = state.series.get(sym.s) || [];
+    const pad = { l: 8, r: 58, t: 8, b: 16 };
+    const plotW = width - pad.l - pad.r, plotH = height - pad.t - pad.b;
+    ctx.font = "11px " + css("--mono");
+    if (series.length < 2) {
+      ctx.fillStyle = css("--faint");
+      ctx.fillText("waiting for trades in " + sym.s, pad.l + 4, pad.t + 14);
+      return;
+    }
+    const bid = sym.bids[0] && sym.bids[0][0], ask = sym.asks[0] && sym.asks[0][0];
+    let lo = Infinity, hi = -Infinity;
+    for (const pt of series) { lo = Math.min(lo, pt.p); hi = Math.max(hi, pt.p); }
+    if (bid) { lo = Math.min(lo, bid); hi = Math.max(hi, bid); }
+    if (ask) { lo = Math.min(lo, ask); hi = Math.max(hi, ask); }
+    if (hi - lo < 0.02) { hi += 0.05; lo -= 0.05; }
+    const span = hi - lo; hi += span * 0.08; lo -= span * 0.08;
+    const t0 = series[0].t, t1 = Math.max(series[series.length - 1].t, t0 + 1);
+    const x = (t) => pad.l + ((t - t0) / (t1 - t0)) * plotW;
+    const y = (p) => pad.t + (1 - (p - lo) / (hi - lo)) * plotH;
+
+    // grid + price labels
+    ctx.strokeStyle = css("--line"); ctx.lineWidth = 1; ctx.fillStyle = css("--faint");
+    for (let i = 0; i <= 4; i++) {
+      const p = lo + ((hi - lo) * i) / 4, yy = Math.round(y(p)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(pad.l, yy); ctx.lineTo(pad.l + plotW, yy); ctx.stroke();
+      ctx.fillText(p.toFixed(2), pad.l + plotW + 6, yy + 4);
+    }
+    // bid / ask
+    ctx.setLineDash([4, 4]);
+    for (const [price, color] of [[bid, css("--bid")], [ask, css("--ask")]]) {
+      if (!price) continue;
+      ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(pad.l, y(price)); ctx.lineTo(pad.l + plotW, y(price)); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    // area + line
+    const accent = css("--accent");
+    ctx.beginPath();
+    series.forEach((pt, i) => (i ? ctx.lineTo(x(pt.t), y(pt.p)) : ctx.moveTo(x(pt.t), y(pt.p))));
+    ctx.lineTo(x(series[series.length - 1].t), pad.t + plotH);
+    ctx.lineTo(x(series[0].t), pad.t + plotH);
+    ctx.closePath();
+    const gradient = ctx.createLinearGradient(0, pad.t, 0, pad.t + plotH);
+    gradient.addColorStop(0, "rgba(224,163,58,0.22)"); gradient.addColorStop(1, "rgba(224,163,58,0)");
+    ctx.fillStyle = gradient; ctx.fill();
+    ctx.beginPath(); ctx.strokeStyle = accent; ctx.lineWidth = 1.6;
+    series.forEach((pt, i) => (i ? ctx.lineTo(x(pt.t), y(pt.p)) : ctx.moveTo(x(pt.t), y(pt.p))));
+    ctx.stroke();
+    const last = series[series.length - 1];
+    ctx.fillStyle = accent; ctx.beginPath(); ctx.arc(x(last.t), y(last.p), 3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = css("--faint");
+    ctx.fillText(fmtTime(t0), pad.l, height - 3);
+    const endLabel = fmtTime(t1);
+    ctx.fillText(endLabel, pad.l + plotW - ctx.measureText(endLabel).width, height - 3);
+  }
+
+  function renderTrades() {
+    const list = state.trades.filter((t) => !state.selected || t.s === state.selected).slice(0, 60);
+    $("trades").innerHTML = list.length ? list.map((t) =>
+      `<tr><td class="mono">${fmtTime(t.t)}</td><td>${esc(t.s)}</td><td class="n ${t.side}">${fmtPx(t.p)}</td><td class="n">${fmtInt(t.q)}</td></tr>`).join("")
+      : `<tr><td colspan="4" class="empty">No trades in ${esc(state.selected || "this symbol")} yet.</td></tr>`;
+  }
+
+  let ticketSymbolsKey = "";
+  function renderTicketSymbols(s) {
+    const key = s.symbols.map((sym) => sym.s).join(",");
+    if (key !== ticketSymbolsKey) {
+      ticketSymbolsKey = key;
+      const current = $("f-symbol").value || state.selected;
+      $("f-symbol").innerHTML = s.symbols.map((sym) => `<option>${esc(sym.s)}</option>`).join("");
+      if (current) $("f-symbol").value = current;
+    }
+    $("ticket-user").textContent = s.user.logged_in ? `as ${s.user.name} (#${s.user.participant})` : "gateway offline";
+    $("f-submit").disabled = !s.user.logged_in;
+  }
+
+  function renderOrders(s) {
+    $("orders").innerHTML = s.orders.length ? s.orders.map((o) =>
+      `<tr><td class="mono">${String(o.id).slice(-6)}</td><td>${esc(o.s)}</td><td class="${o.side}">${o.side.toUpperCase()}</td><td>${esc(o.type)}</td><td class="n">${fmtPx(o.p)}</td><td class="n">${fmtInt(o.left)}</td><td><button class="btn small" data-cancel="${o.id}" type="button">Cancel</button></td></tr>`).join("")
+      : '<tr><td colspan="7" class="empty">No open orders. Use the ticket to send one.</td></tr>';
+    $("positions").innerHTML = s.positions.length ? s.positions.map((p) =>
+      `<tr><td>${esc(p.s)}</td><td class="n ${p.qty > 0 ? "buy" : p.qty < 0 ? "sell" : ""}">${fmtInt(p.qty)}</td><td class="n">${fmtPx(p.avg)}</td><td class="n">${fmtPx(p.mark)}</td><td class="n ${p.realized >= 0 ? "up" : "down"}">${p.realized.toFixed(2)}</td><td class="n ${p.unrealized >= 0 ? "up" : "down"}">${p.unrealized.toFixed(2)}</td></tr>`).join("")
+      : '<tr><td colspan="6" class="empty">No fills yet.</td></tr>';
+    const total = s.pnl.realized + s.pnl.unrealized;
+    $("pnl-total").innerHTML = s.positions.length ? `total <span class="${total >= 0 ? "up" : "down"}">${fmtSigned(total)}</span>` : "";
+  }
+
+  function renderLog(s) {
+    $("log").innerHTML = s.log.slice().reverse().map((l) =>
+      `<div class="${l.level}"><time>${fmtTime(l.t)}</time>${esc(l.text)}</div>`).join("");
+  }
+
+  function tapeDetail(e) {
+    const px = e.p ? " @ " + fmtPx(e.p) : "";
+    const sym = e.s ? esc(e.s) + " " : "";
+    const id = (n) => "#" + String(n).slice(-6);
+    switch (e.type) {
+      case "TRADE": return `${sym}${fmtInt(e.q)}${px} · buy ${id(e.order)} / sell ${id(e.other)}`;
+      case "ACCEPTED": case "RESTED": return `${id(e.order)} ${sym}<span class="${e.side}">${e.side.toUpperCase()}</span> ${fmtInt(e.q)}${px}`;
+      case "PARTIAL_FILL": return `${id(e.order)} filled ${fmtInt(e.q)}${px}, ${fmtInt(e.other)} left`;
+      case "FILLED": return `${id(e.order)} filled ${fmtInt(e.q)}${px}`;
+      case "CANCELED": return `${id(e.order)} canceled ${fmtInt(e.q)}`;
+      case "REDUCED": return `${id(e.order)} now ${fmtInt(e.q)}`;
+      case "REJECTED": return `${id(e.order)} ${esc(e.reason || "")}`;
+      default: return id(e.order);
+    }
+  }
+
+  function renderTape() {
+    const parts = [];
+    for (let i = 0; i < state.tape.length; i++) {
+      const e = state.tape[i];
+      parts.push(`<div class="row${state.freshTape.has(e.seq) ? " fresh" : ""}"><span>${fmtInt(e.seq)}</span><span class="ev ${e.type}">${e.type}</span><span>${tapeDetail(e)}</span></div>`);
+      const older = state.tape[i + 1];
+      if (older && e.seq - older.seq > 1) {
+        const missing = e.seq - older.seq - 1;
+        parts.push(missing === 1
+          ? `<div class="gap">${fmtInt(older.seq + 1)} inbound request (journaled)</div>`
+          : `<div class="gap">${fmtInt(older.seq + 1)}–${fmtInt(e.seq - 1)} not shown (${fmtInt(missing)} numbers)</div>`);
+      }
+    }
+    $("tape").innerHTML = parts.join("") || '<div class="empty">Waiting for the monitor channel…</div>';
+  }
+
+  function renderLatency(s) {
+    const x = s.exchange;
+    if (!x) return;
+    $("l-p50").textContent = fmtNs(x.latency.p50);
+    $("l-p90").textContent = fmtNs(x.latency.p90);
+    $("l-p99").textContent = fmtNs(x.latency.p99);
+    $("l-p999").textContent = fmtNs(x.latency.p999);
+    $("l-max").textContent = fmtNs(x.latency.max);
+    drawSpark();
+    const entries = Object.entries(x.rejects).sort((a, b) => b[1] - a[1]);
+    const top = entries.length ? entries[0][1] : 1;
+    $("rejects").innerHTML = entries.length ? entries.map(([name, n]) =>
+      `<div class="r"><span>${esc(name.replaceAll("_", " ").toLowerCase())}</span><div class="track"><div class="fill" style="width:${(n / top * 100).toFixed(1)}%"></div></div><span class="num" style="text-align:right">${fmtInt(n)}</span></div>`).join("")
+      : '<div class="empty">No rejects yet.</div>';
+  }
+
+  function drawSpark() {
+    const canvas = $("spark");
+    const ratio = window.devicePixelRatio || 1;
+    const width = canvas.clientWidth, height = canvas.clientHeight;
+    if (!width) return;
+    canvas.width = Math.round(width * ratio); canvas.height = Math.round(height * ratio);
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const h = state.latHistory;
+    ctx.font = "10px " + css("--mono");
+    if (h.length < 2) { ctx.fillStyle = css("--faint"); ctx.fillText("collecting…", 4, 14); return; }
+    const max = Math.max(...h.map((p) => p.p99)) * 1.15 || 1;
+    const x = (i) => (i / (h.length - 1)) * (width - 2) + 1;
+    const y = (v) => height - 12 - (v / max) * (height - 18);
+    for (const [key, color] of [["p99", css("--accent")], ["p50", css("--info")]]) {
+      ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = 1.5;
+      h.forEach((p, i) => (i ? ctx.lineTo(x(i), y(p[key])) : ctx.moveTo(x(i), y(p[key]))));
+      ctx.stroke();
+    }
+    ctx.fillStyle = css("--accent"); ctx.fillText("p99", 4, height - 1);
+    ctx.fillStyle = css("--info"); ctx.fillText("p50", 32, height - 1);
+    ctx.fillStyle = css("--faint"); const label = "max " + fmtNs(Math.round(max / 1.15));
+    ctx.fillText(label, width - ctx.measureText(label).width - 2, 10);
+  }
+
+  function renderAdmin(s) {
+    const f = s.feed;
+    $("feed-kv").innerHTML = `
+      <dt>feed state</dt><dd>${esc(f.state)}</dd>
+      <dt>next seq</dt><dd>${fmtInt(f.next_seq)}</dd>
+      <dt>dropped (simulated)</dt><dd>${fmtInt(f.losses)}</dd>
+      <dt>gaps detected</dt><dd>${fmtInt(f.gaps)}</dd>
+      <dt>retransmit requests</dt><dd>${fmtInt(f.retransmits)}</dd>
+      <dt>snapshots applied</dt><dd>${fmtInt(f.snapshots)}</dd>`;
+    for (const button of document.querySelectorAll("[data-loss]")) {
+      button.classList.toggle("on", Number(button.dataset.loss) === f.loss_every);
+    }
+    const x = s.exchange;
+    const killed = x && x.killed.length ? "Killed participants: " + x.killed.join(", ") : "";
+    const halted = x && x.halted_symbols.length ? "Halted symbols: " + x.halted_symbols.join(", ") : "";
+    $("killed-line").textContent = [killed, halted].filter(Boolean).join(" · ");
+  }
+
+  // ------------------------------------------------------------ inputs
+  function setSide(side) {
+    state.side = side;
+    state.priceTouched = false;
+    $("side-buy").classList.toggle("active", side === "buy");
+    $("side-sell").classList.toggle("active", side === "sell");
+    $("f-submit").className = "submit " + (side === "buy" ? "b" : "s");
+    $("f-submit").textContent = side === "buy" ? "Buy" : "Sell";
+    scheduleRender();
+  }
+
+  function updateTicketFields() {
+    const type = $("f-type").value;
+    $("l-price").hidden = type === "market" || type === "stop";
+    $("l-display").hidden = type !== "iceberg";
+    $("l-trigger").hidden = type !== "stop" && type !== "stoplimit";
+  }
+
+  function selectSymbol(sym) {
+    state.selected = sym;
+    state.priceTouched = false;
+    $("f-symbol").value = sym;
+    scheduleRender();
+  }
+
+  $("side-buy").addEventListener("click", () => setSide("buy"));
+  $("side-sell").addEventListener("click", () => setSide("sell"));
+  $("f-type").addEventListener("change", updateTicketFields);
+  $("f-price").addEventListener("input", () => { state.priceTouched = true; });
+  $("f-symbol").addEventListener("change", (e) => selectSymbol(e.target.value));
+  $("markets").addEventListener("click", (e) => {
+    const row = e.target.closest("tr[data-sym]");
+    if (row) selectSymbol(row.dataset.sym);
+  });
+  for (const id of ["ladder-bids", "ladder-asks"]) {
+    $(id).addEventListener("click", (e) => {
+      const row = e.target.closest("tr[data-price]");
+      if (!row) return;
+      $("f-price").value = row.dataset.price;
+      state.priceTouched = true;
+    });
+  }
+
+  $("ticket").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const uiType = $("f-type").value;
+    const params = { side: state.side, symbol: $("f-symbol").value, qty: $("f-qty").value };
+    let type = uiType;
+    if (uiType === "ioc" || uiType === "fok") { type = "limit"; params.tif = uiType; }
+    params.type = type;
+    if (!$("l-price").hidden) params.price = $("f-price").value;
+    if (!$("l-display").hidden) params.display = $("f-display").value;
+    if (!$("l-trigger").hidden) params.trigger = $("f-trigger").value;
+    const result = await post("/api/order", params);
+    if (result.ok) toast(`Sent ${state.side} ${params.qty} ${params.symbol}`);
+  });
+
+  $("orders").addEventListener("click", (e) => {
+    const button = e.target.closest("[data-cancel]");
+    if (button) post("/api/cancel", { id: button.dataset.cancel });
+  });
+  $("cancel-mine").addEventListener("click", () => post("/api/cancel_all", {}));
+
+  const admin = (params, message) => post("/api/admin", params).then((r) => { if (r.ok) toast(message); });
+  $("a-halt").addEventListener("click", () => admin({ action: "halt" }, "Exchange halt sent"));
+  $("a-resume").addEventListener("click", () => admin({ action: "resume" }, "Resume sent"));
+  $("a-kill").addEventListener("click", () => admin({ action: "kill", participant: $("a-participant").value }, "Kill switch sent for participant " + $("a-participant").value));
+  $("a-revive").addEventListener("click", () => admin({ action: "revive", participant: $("a-participant").value }, "Revive sent"));
+  $("a-halt-sym").addEventListener("click", () => admin({ action: "halt_symbol", symbol: state.selected || "" }, "Halt sent for " + state.selected));
+  $("a-resume-sym").addEventListener("click", () => admin({ action: "resume_symbol", symbol: state.selected || "" }, "Resume sent for " + state.selected));
+  $("a-collar-set").addEventListener("click", () => admin({ action: "collar", value: $("a-collar").value }, "Collar set to " + $("a-collar").value + " bps"));
+  $("a-cancel-all").addEventListener("click", () => admin({ action: "cancel_all" }, "Mass cancel sent"));
+  for (const button of document.querySelectorAll("[data-loss]")) {
+    button.addEventListener("click", () => post("/api/feed_loss", { every: button.dataset.loss }));
+  }
+  window.addEventListener("resize", scheduleRender);
+
+  updateTicketFields();
+  connect();
+})();
+</script>
+</body>
+</html>

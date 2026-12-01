@@ -98,15 +98,61 @@ public:
     return true;
   }
 
+  // Non-blocking connect for long-running clients that must not stall while
+  // the exchange is down. Messages sent before the connection completes
+  // (typically the login) are queued and flushed once it does. Returns false
+  // only on immediate failure; a refused connection surfaces later through
+  // on_disconnected().
+  [[nodiscard]] bool start_connect(std::string_view address,
+                                   std::uint16_t port) noexcept {
+    disconnect();
+    if (!net::initialize()) {
+      return false;
+    }
+    sockaddr_in remote{};
+    if (!net::make_address(address, port, remote)) {
+      return false;
+    }
+    fd_ = net::open_tcp_socket();
+    if (fd_ < 0) {
+      return false;
+    }
+    if (!net::set_non_blocking(fd_)) {
+      disconnect();
+      return false;
+    }
+    (void)net::set_tcp_no_delay(fd_);
+    (void)net::set_no_sigpipe(fd_);
+    const net::ConnectResult result = net::connect_socket(fd_, remote);
+    if (result == net::ConnectResult::FAILED) {
+      disconnect();
+      return false;
+    }
+    connecting_ = result == net::ConnectResult::IN_PROGRESS;
+    recv_size_ = 0;
+    send_size_ = 0;
+    send_offset_ = 0;
+    send_seq_ = 1;
+    recv_seq_ = 1;
+    logged_in_ = false;
+    participant_id_ = 0;
+    connect_started_ns_ = core::steady_timestamp_now();
+    last_send_ns_ = connect_started_ns_;
+    return true;
+  }
+
   void disconnect() noexcept {
     if (fd_ >= 0) {
       net::close_socket(fd_);
       fd_ = -1;
     }
     logged_in_ = false;
+    connecting_ = false;
   }
 
   [[nodiscard]] bool connected() const noexcept { return fd_ >= 0; }
+
+  [[nodiscard]] bool connecting() const noexcept { return connecting_; }
 
   [[nodiscard]] bool logged_in() const noexcept { return logged_in_; }
 
@@ -202,6 +248,9 @@ public:
     if (fd_ < 0) {
       return;
     }
+    if (connecting_ && !finish_connect(now)) {
+      return;
+    }
     flush();
     receive();
     if (fd_ >= 0 && now - last_send_ns_ >= HEARTBEAT_INTERVAL_NS) {
@@ -226,6 +275,25 @@ private:
   }
 
   [[nodiscard]] std::uint64_t next_request_id() noexcept { return ++request_id_; }
+
+  static constexpr core::Timestamp CONNECT_TIMEOUT_NS = 3'000'000'000ULL;
+
+  [[nodiscard]] bool finish_connect(core::Timestamp now) noexcept {
+    const int ready = net::poll_writable(fd_);
+    if (ready == 0) {
+      if (now - connect_started_ns_ > CONNECT_TIMEOUT_NS) {
+        handle_disconnect();
+      }
+      return false;
+    }
+    if (ready < 0 || !net::connect_completed(fd_)) {
+      handle_disconnect();
+      return false;
+    }
+    connecting_ = false;
+    last_send_ns_ = now;
+    return true;
+  }
 
   bool send(const void *message, std::size_t length) noexcept {
     if (fd_ < 0) {
@@ -257,6 +325,9 @@ private:
   }
 
   void flush() noexcept {
+    if (connecting_) {
+      return; // queued until the connection completes
+    }
     while (fd_ >= 0 && send_offset_ < send_size_) {
       const net::ByteCount written = net::send_bytes(
           fd_, send_buffer_.data() + send_offset_, send_size_ - send_offset_);
@@ -390,6 +461,7 @@ private:
     net::close_socket(fd_);
     fd_ = -1;
     logged_in_ = false;
+    connecting_ = false;
     if (handler_ != nullptr) {
       handler_->on_disconnected();
     }
@@ -398,6 +470,8 @@ private:
   ExchangeClientHandler *handler_{nullptr};
   int fd_{-1};
   bool logged_in_{false};
+  bool connecting_{false};
+  core::Timestamp connect_started_ns_{0};
   core::ParticipantId participant_id_{0};
   std::uint32_t send_seq_{1};
   std::uint32_t recv_seq_{1};

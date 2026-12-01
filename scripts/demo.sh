@@ -24,15 +24,17 @@ sleep 1
 for index in 1 2 3; do
   "$BUILD_DIR/tools/liquidity_bot" --user "bot$index" --seed "$index" --quiet &
 done
+"$BUILD_DIR/tools/web_dashboard" &
 sleep 1
 
 echo
-echo "exchange pid $EXCHANGE_PID; bots running. Opening the trader terminal (trader1/pass)."
+echo "exchange pid $EXCHANGE_PID; bots running; dashboard at http://127.0.0.1:8080"
+echo "Opening the trader terminal (trader1/pass)."
 echo "Try: top | book AAPL | buy AAPL 100 189.40 | pos | fills | quit"
 echo
 "$BUILD_DIR/tools/trader_terminal" --user trader1 --pass pass || true
 
 echo "stopping..."
-kill %2 %3 %4 2>/dev/null || true
+kill %2 %3 %4 %5 2>/dev/null || true
 kill "$EXCHANGE_PID" 2>/dev/null || true
 wait 2>/dev/null || true
